@@ -27,7 +27,7 @@ async fn restores_drafts_and_pauses_unknown_submissions() {
     let restored=Workbench::new(host,Some(path)).unwrap().snapshot().await;
     assert_eq!(restored.drafts[&key("peer","thread")]["text"],"中文草稿");
     assert_eq!(restored.draft_threads[&key("peer","thread")]["cwd"],"/draft-project");
-    let queue=&restored.queues[&key("peer","thread")];
+    let queue = &restored.queues[r#"["peer","thread"]"#];
     assert!(queue.paused.is_some());
     assert_eq!(queue.items[0].status,"failed");
     assert!(queue.items[0].error.as_ref().unwrap().contains("未知"));
@@ -75,7 +75,7 @@ async fn publishes_an_observed_pause_even_when_the_snapshot_cannot_be_saved() {
     let mut events = bench.events.subscribe();
     let queue_key = key("peer", "thread");
     let event = AppEvent::Codex { device: "peer".into(), message: json!({"method":"thread/closed","params":{"threadId":"thread"}}) };
-    bench.state.lock().await.sessions.entry(queue_key.clone()).or_default().blocked = true;
+    bench.state.lock().await.session_mut("peer", "thread").blocked = true;
     assert!(bench.observe(event).await.is_err());
     let updated = events.try_recv().unwrap();
     assert!(updated.queues[&queue_key].paused.is_some());
@@ -88,7 +88,7 @@ async fn publishes_an_observed_pause_even_when_the_snapshot_cannot_be_saved() {
     let after = bench.snapshot().await;
     assert_eq!(after.revision, updated.revision);
     assert_eq!(after.queues[&queue_key].paused, updated.queues[&queue_key].paused);
-    assert!(bench.state.lock().await.sessions[&queue_key].blocked);
+    assert!(bench.state.lock().await.sessions["peer"]["thread"].blocked);
 }
 
 #[tokio::test]
@@ -187,6 +187,35 @@ async fn native_queue_publishes_pauses_for_execution_events() {
         assert_eq!(snapshot.queues[&key("peer", "thread")].paused.as_deref(), Some(reason));
         assert_eq!(snapshot.queues[&key("other", "thread")].paused, None);
     }
+}
+
+#[tokio::test]
+async fn device_events_only_modify_their_own_session_state() {
+    let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+    let device = "电脑\"一";
+    let other = "电脑二";
+    {
+        let mut state = bench.state.lock().await;
+        for peer in [device, other] {
+            *state.session_mut(peer, "相同会话") = Session { synced: true, running: true, blocked: true, sequence: 4, epoch: 6 };
+        }
+    }
+    bench.observe(AppEvent::Codex { device: device.into(), message: json!({"method": APPROVAL_RESOLVED, "params": {"id": "approval"}}) }).await.unwrap();
+    bench.observe(AppEvent::Codex { device: device.into(), message: json!({"method": "relay/codexExited"}) }).await.unwrap();
+    {
+        let state = bench.state.lock().await;
+        let session = &state.sessions[device]["相同会话"];
+        assert!(!session.synced && session.running && !session.blocked);
+        assert_eq!((session.sequence, session.epoch), (4, 7));
+    }
+    bench.observe(AppEvent::DeviceRemoved { id: device.into() }).await.unwrap();
+    let state = bench.state.lock().await;
+    let session = &state.sessions[device]["相同会话"];
+    assert!(!session.synced && !session.running && !session.blocked);
+    assert_eq!((session.sequence, session.epoch), (4, 8));
+    let unchanged = &state.sessions[other]["相同会话"];
+    assert!(unchanged.synced && unchanged.running && unchanged.blocked);
+    assert_eq!((unchanged.sequence, unchanged.epoch), (4, 6));
 }
 
 #[tokio::test]
@@ -328,7 +357,7 @@ async fn does_not_retain_approval_events_without_a_pending_read() {
 async fn waits_for_approval_then_continues_once() {
     let f=fixture(Scenario::Approval).await;
     f.bench.enqueue("peer".into(),json!({"id":"thread"}),item("first"),None).await.unwrap();
-    until(async || f.bench.state.lock().await.sessions.get(&key("peer","thread")).is_some_and(|session|session.blocked)).await;
+    until(async || f.bench.state.lock().await.session("peer", "thread").is_some_and(|session| session.blocked)).await;
     assert!(f.bench.state.lock().await.approval_read.is_none());
     assert!(f.turns.lock().await.is_empty());
     f.controls.send(Control::Event{message:json!({"method":APPROVAL_RESOLVED,"params":{"id":"approval"}})}).await.unwrap();
@@ -385,7 +414,12 @@ async fn migrates_a_new_thread_and_its_entire_queue() {
     until(async || f.bench.snapshot().await.queues.is_empty()).await;
     assert_eq!(f.turns.lock().await.len(),2);
     assert!(f.turns.lock().await.iter().all(|turn|turn["threadId"]=="created"));
-    assert_eq!(f.bench.snapshot().await.created[&key("peer","draft")]["thread"]["id"],"created");
+    {
+        let state = f.bench.state.lock().await;
+        assert_eq!(state.snapshot.created[&key("peer", "draft")]["thread"]["id"], "created");
+        assert!(state.session("peer", "draft").is_none());
+        assert_eq!(state.session("peer", "created").unwrap().sequence, 4);
+    }
     f.cancel.cancel();f.host.shutdown().await;
 }
 #[tokio::test]

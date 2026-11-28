@@ -52,6 +52,18 @@ pub struct Snapshot {
 }
 #[derive(Default)]
 struct Session { synced: bool, running: bool, blocked: bool, sequence: u64, epoch: u64 }
+impl Session {
+    fn reset(&mut self) {
+        self.synced = false;
+        self.running = false;
+        self.blocked = false;
+    }
+
+    fn invalidate(&mut self) {
+        self.reset();
+        self.epoch += 1;
+    }
+}
 struct ApprovalRead {
     device: String,
     thread_id: String,
@@ -69,8 +81,21 @@ impl ApprovalRead {
 #[derive(Default)]
 struct State {
     snapshot: Snapshot,
-    sessions: HashMap<String, Session>,
+    sessions: HashMap<String, HashMap<String, Session>>,
     approval_read: Option<ApprovalRead>,
+}
+impl State {
+    fn session(&self, device: &str, thread: &str) -> Option<&Session> {
+        self.sessions.get(device)?.get(thread)
+    }
+
+    fn session_mut(&mut self, device: &str, thread: &str) -> &mut Session {
+        self.sessions.entry(device.into()).or_default().entry(thread.into()).or_default()
+    }
+
+    fn device_sessions_mut(&mut self, device: &str) -> impl Iterator<Item = &mut Session> {
+        self.sessions.get_mut(device).into_iter().flat_map(HashMap::values_mut)
+    }
 }
 pub struct Workbench {
     host: Arc<Host>,
@@ -252,9 +277,9 @@ impl Workbench {
             item.status = "queued".into(); item.error = None;
         }
         queue.paused = None;
+        let (device, thread) = (queue.device.clone(), queue.thread_id.clone());
         self.commit(&mut state, previous)?;
-        let session = state.sessions.entry(queue_key.into()).or_default();
-        session.synced = false; session.running = false; session.blocked = false;
+        state.session_mut(&device, &thread).reset();
         self.wake.notify_one();
         Ok(())
     }
@@ -278,17 +303,17 @@ impl Workbench {
     pub async fn pause_all(&self, reason: &str) -> Result<()> {
         let mut state = self.state.lock().await;
         for queue in state.snapshot.queues.values_mut() { queue.paused = Some(reason.into()); }
-        for session in state.sessions.values_mut() { session.synced = false; session.running = false; session.blocked = false; session.epoch += 1; }
+        for session in state.sessions.values_mut().flat_map(HashMap::values_mut) { session.invalidate(); }
         self.publish(&mut state)
     }
     async fn next(&self) -> Option<Queue> {
         let views = self.host.views().await;
         let state = self.state.lock().await;
-        state.snapshot.queues.iter().find(|(key, queue)| {
+        state.snapshot.queues.values().find(|queue| {
             queue.paused.is_none() && queue.items.first().is_some_and(|item| item.status == "queued")
-                && !state.sessions.get(*key).is_some_and(|session| session.running || session.blocked)
+                && !state.session(&queue.device, &queue.thread_id).is_some_and(|session| session.running || session.blocked)
                 && (queue.device == "local" || views.iter().any(|view| view.id == queue.device && view.state == "connected" && view.peer_sharing))
-        }).map(|(_, queue)| queue.clone())
+        }).cloned()
     }
     fn invalidate_device(state: &mut State, device: &str) -> bool {
         let mut changed = false;
@@ -296,14 +321,7 @@ impl Workbench {
             queue.paused = Some("连接已中断或共享已暂停，请同步会话后继续".into());
             changed = true;
         }
-        for (queue_key, session) in &mut state.sessions {
-            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) {
-                session.synced = false;
-                session.running = false;
-                session.blocked = false;
-                session.epoch += 1;
-            }
-        }
+        for session in state.device_sessions_mut(device) { session.invalidate(); }
         changed
     }
     async fn observe(&self, event: AppEvent) -> Result<()> {
@@ -332,23 +350,21 @@ impl Workbench {
                             let id = params["id"].as_str().expect("Host 发布的审批完成事件应包含 Relay 审批编号");
                             read.updates.insert(id.into(), false);
                         }
-                        for (queue_key, session) in &mut state.sessions {
-                            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.blocked = false; }
-                        }
+                        for session in state.device_sessions_mut(&device) { session.blocked = false; }
                     }
                     "relay/codexExited" => {
                         for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device) {
                             queue.paused = Some("Codex 已退出，重新接续会话后可继续队列".into());
                             changed = true;
                         }
-                        for (queue_key, session) in &mut state.sessions {
-                            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.epoch += 1; session.synced = false; }
+                        for session in state.device_sessions_mut(&device) {
+                            session.epoch += 1;
+                            session.synced = false;
                         }
                     }
                     "turn/started" | "turn/completed" | "thread/status/changed" | "thread/closed" | "thread/archived" => {
                         let Some(thread) = params["threadId"].as_str().or_else(|| params["thread"]["id"].as_str()) else { return Ok(()); };
-                        let queue_key = key(&device, thread);
-                        let session = state.sessions.entry(queue_key.clone()).or_default();
+                        let session = state.session_mut(&device, thread);
                         let reason = match method {
                             "turn/started" | "turn/completed" | "thread/status/changed" => {
                                 session.sequence += 1;
@@ -365,9 +381,11 @@ impl Workbench {
                                 Some(if method == "thread/closed" { "会话已关闭，重新接续后可继续队列" } else { "会话已归档，恢复会话后可继续队列" })
                             }
                         };
-                        if let (Some(reason), Some(queue)) = (reason, state.snapshot.queues.get_mut(&queue_key)) {
-                            queue.paused = Some(reason.into());
-                            changed = true;
+                        if let Some(reason) = reason {
+                            if let Some(queue) = state.snapshot.queues.get_mut(&key(&device, thread)) {
+                                queue.paused = Some(reason.into());
+                                changed = true;
+                            }
                         }
                     }
                     _ => return Ok(()),
@@ -384,7 +402,7 @@ impl Workbench {
         let mut queue_key = key(&queue.device, &queue.thread_id);
         let (epoch, sequence, synced) = {
             let mut state = self.state.lock().await;
-            let session = state.sessions.entry(queue_key.clone()).or_default();
+            let session = state.session_mut(&queue.device, &queue.thread_id);
             (session.epoch, session.sequence, session.synced)
         };
         if !synced && queue.thread["relayDraft"] != true {
@@ -392,7 +410,7 @@ impl Workbench {
             self.synchronize_events().await;
             ensure!(response["thread"].is_object(), "会话接续返回无效数据");
             let mut state = self.state.lock().await;
-            let session = state.sessions.entry(queue_key.clone()).or_default();
+            let session = state.session_mut(&queue.device, &queue.thread_id);
             ensure!(session.epoch == epoch, "连接或会话已变化，请重新读取后继续");
             if session.sequence == sequence { session.running = response["thread"]["status"]["type"] == "active"; }
             session.synced = true;
@@ -415,11 +433,11 @@ impl Workbench {
             let read = state.approval_read.take().expect("调度循环应持有这次审批读取记录");
             let mut requests = requests?;
             requests.extend(read.updates);
+            let session = state.session_mut(&queue.device, &queue.thread_id);
             if requests.values().any(|&blocked| blocked) {
-                state.sessions.entry(queue_key).or_default().blocked=true;
+                session.blocked = true;
                 return Ok(());
             }
-            let session = state.sessions.entry(queue_key.clone()).or_default();
             ensure!(session.epoch == epoch, "连接或会话已变化，请重新读取后继续");
             if session.running { return Ok(()); }
             let Some(current) = state.snapshot.queues.get_mut(&queue_key) else { return Ok(()); };
@@ -438,7 +456,8 @@ impl Workbench {
             self.synchronize_events().await;
             let id = response["thread"]["id"].as_str().ok_or_else(|| anyhow!("新会话返回无效标识"))?.to_owned();
             let mut state = self.state.lock().await;
-            ensure!(state.sessions.get(&queue_key).is_none_or(|session| session.epoch == epoch), "Codex 已退出，请重新读取会话确认创建结果");
+            let session = state.session(&queue.device, &queue.thread_id).expect("迁移前应存在草稿的会话状态");
+            ensure!(session.epoch == epoch, "Codex 已退出，请重新读取会话确认创建结果");
             let old_key = queue_key.clone();
             queue_key = key(&queue.device, &id);
             let mut migrated = state.snapshot.queues.remove(&old_key).ok_or_else(|| anyhow!("新会话队列已移除"))?;
@@ -450,8 +469,9 @@ impl Workbench {
             state.snapshot.created.insert(old_key.clone(), json!({"device":queue.device,"from":queue.thread_id,"thread":migrated.thread,"response":response}));
             state.snapshot.draft_threads.remove(&old_key);
             // 草稿沿用 relayDraftId，与输入框在首次创建会话后的稳定标识一致。
-            let session = state.sessions.remove(&old_key).unwrap_or_default();
-            state.sessions.insert(queue_key.clone(), session);
+            let threads = state.sessions.get_mut(&queue.device).expect("调度期间应存在设备的会话状态");
+            let session = threads.remove(&queue.thread_id).expect("迁移前应存在草稿的会话状态");
+            threads.insert(id, session);
             *queue = migrated.clone();
             state.snapshot.queues.insert(queue_key.clone(), migrated);
             self.publish(&mut state)?;
@@ -463,13 +483,13 @@ impl Workbench {
             params["collaborationMode"] = json!({"mode":mode,"settings":{"model":item.model,"reasoning_effort":if item.effort.is_empty() { Value::Null } else { json!(item.effort) },"developer_instructions":null}});
         }
         if let Some(tier) = item.service_tier { params["serviceTier"] = json!(tier); }
-        let sequence = self.state.lock().await.sessions.entry(queue_key.clone()).or_default().sequence;
+        let sequence = self.state.lock().await.session_mut(&queue.device, &queue.thread_id).sequence;
         let response = self.host.call(&queue.device, "turn/start", params).await;
         self.synchronize_events().await;
         let response = response?;
         ensure!(response["turn"]["id"].is_string(), "未收到回合确认，请查看会话后决定是否重试");
         let mut state = self.state.lock().await;
-        let session = state.sessions.entry(queue_key.clone()).or_default();
+        let session = state.session_mut(&queue.device, &queue.thread_id);
         ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
         if session.sequence == sequence { session.running = response["turn"]["status"] != "completed"; }
         if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
