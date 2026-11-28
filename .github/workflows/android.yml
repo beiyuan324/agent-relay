@@ -33,7 +33,13 @@ jobs:
           targets: aarch64-linux-android
       - uses: android-actions/setup-android@v3
       - name: Install Android toolchain
-        run: sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+        shell: pwsh
+        run: |
+          $relayToolchain = Get-Content -LiteralPath src-tauri/gen/android/toolchain.properties -Raw | ConvertFrom-StringData
+          sdkmanager "platforms;android-$($relayToolchain.compileSdk)" "build-tools;$($relayToolchain.buildToolsVersion)" "ndk;$($relayToolchain.ndkVersion)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          "NDK_HOME=$(Join-Path $env:ANDROID_HOME "ndk/$($relayToolchain.ndkVersion)")" >> $env:GITHUB_ENV
+          "RELAY_ANDROID_BUILD_TOOLS=$(Join-Path $env:ANDROID_HOME "build-tools/$($relayToolchain.buildToolsVersion)")" >> $env:GITHUB_ENV
       - name: Prepare release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -41,7 +47,6 @@ jobs:
           test -n "$ANDROID_KEYSTORE_BASE64" && test -n "$RELAY_ANDROID_STORE_PASSWORD" || { echo "Missing Android signing secrets"; exit 1; }
           printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RELAY_ANDROID_KEYSTORE"
           chmod 600 "$RELAY_ANDROID_KEYSTORE"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> "$GITHUB_ENV"
           echo "RUSTFLAGS=--remap-path-prefix=$HOME=/build/user --remap-path-prefix=$GITHUB_WORKSPACE=/build/agent-relay" >> "$GITHUB_ENV"
       - run: npm ci
       - name: Regression tests
@@ -55,7 +60,7 @@ jobs:
       - name: Collect APK and update metadata
         run: |
           source_apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
-          tools="$ANDROID_HOME/build-tools/36.0.0"
+          tools="$RELAY_ANDROID_BUILD_TOOLS"
           "$tools/apksigner" verify --verbose --print-certs "$source_apk"
           "$tools/zipalign" -c -P 16 -v 4 "$source_apk"
           python3 - "$source_apk" "$tools/aapt2" <<'PY'

@@ -14,6 +14,9 @@ val tauriProperties = Properties().apply {
     }
 }
 
+val androidToolchain = Properties().apply {
+    rootProject.file("toolchain.properties").inputStream().use { load(it) }
+}
 val relaySigningPath = System.getenv("RELAY_ANDROID_KEYSTORE")
 
 android {
@@ -27,14 +30,15 @@ android {
             }
         }
     }
-    compileSdk = 36
-    ndkVersion = "28.2.13676358"
+    compileSdk = androidToolchain.getProperty("compileSdk").toInt()
+    buildToolsVersion = androidToolchain.getProperty("buildToolsVersion")
+    ndkVersion = androidToolchain.getProperty("ndkVersion")
     namespace = "app.agentrelay.mobile"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "app.agentrelay.mobile"
         minSdk = 26
-        targetSdk = 36
+        targetSdk = androidToolchain.getProperty("targetSdk").toInt()
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }

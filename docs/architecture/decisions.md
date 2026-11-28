@@ -115,3 +115,10 @@ Rust `Workbench` 在保存和入队事务中使用同一草稿更新入口。临
 `Host` 在同一个连接循环等待启用、发布连接状态并按指数退避重试。退避从 1 秒起，最高 30 秒。主动连接在 WebSocket 建立时重置退避。中继邀请端在收到注册确认时重置，注册被替换后退出自动重试。局域网邀请端沿用监听器接受连接。
 
 `Tunnel` 将 Worker 的 4000 关闭码翻译成结构化错误。`Host` 按错误类型决定是否停止，既有错误文本及中继帧保持兼容。主动连接与中继注册各自管理协议操作和超时。
+
+
+## D20 Android 工具链版本由构建工程提供
+
+`src-tauri/gen/android/toolchain.properties` 定义编译及目标 SDK、Build Tools 和 NDK 版本。Gradle 读取配置，CI 安装对应组件并用同一 Build Tools 校验发布包，Windows 脚本从配置取得默认 NDK。开发指南的安装命令直接读取该配置。
+
+Windows 的 Tauri 符号链接失败时，脚本从 Cargo 元数据取得实际输出目录，再调用工程自带的 Gradle Wrapper 打包。这样可从隔离工作树使用共享的 `CARGO_TARGET_DIR`。Windows 仍可用 `NDK_HOME` 指定已安装的 NDK 路径。
