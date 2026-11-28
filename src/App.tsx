@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, Archive, ArchiveRestore, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, CircleHelp, FileCode2, Folder, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, X } from "lucide-react";
 import { android, call, command, copyText, mobileAction, native, subscribeEvent } from "./api";
-import type { Device, Json, RelayEvent, Snapshot } from "./relay-types";
+import type { Json } from "./relay-types";
+import { useNativeSnapshot, type RelayDisplayError } from "./native-snapshot";
 import { deviceStateLabel, relativeTime, threadTitle, message } from "./presentation";
 import { useWorkbench } from "./workbench";
 import { saveDraft } from "./native-workbench";
@@ -39,7 +40,6 @@ function readCollapsedProjects(): Record<string, boolean> {
 }
 
 export default function App() {
-  const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const updates = useUpdates();
   const [deviceId, setDeviceId] = useState(() => android ? localStorage.getItem("relay.mobile.device") || "" : "local");
   const mobile = useMediaQuery(COMPACT_LAYOUT_QUERY);
@@ -61,8 +61,8 @@ export default function App() {
   const [reference, setReference] = useState<MessageReference | null>(null);
   const [referenceCopied, setReferenceCopied] = useState(false);
   const promptedPairs = useRef(new Set<string>());
-  const [error, setError] = useState<string | { device: string; message: string }>("");
-  const [booting, setBooting] = useState(native);
+  const [error, setError] = useState<RelayDisplayError>("");
+  const { snapshot, booting, refresh: refreshSnapshot } = useNativeSnapshot(event => workbench.event(event), setError);
   const [inspector, setInspector] = useState(false);
   const [windowMaximized, setWindowMaximized] = useState(false);
   const [sidebar, setSidebar] = useState(() => {
@@ -124,48 +124,11 @@ export default function App() {
     setReferenceCopied(false);
     setReference(reference);
   }, [available, workbench.open, workbench.selected]);
-  const relayEvent = useRef(workbench.event); relayEvent.current = workbench.event;
-  const deviceEventVersion = useRef(0);
-  const deviceEvents = useRef(new Map<string, { version: number; device: Device }>());
-  const readSnapshot = useCallback(async (stopped: () => boolean = () => false) => {
-    const version = deviceEventVersion.current;
-    const snapshot = await command<Snapshot>("snapshot");
-    if (stopped()) return;
-    const devices = new Map(snapshot.devices.map(device => [device.id, device]));
-    for (const update of deviceEvents.current.values()) {
-      if (update.version > version) devices.set(update.device.id, update.device);
-    }
-    setSnapshot({ ...snapshot, devices: [...devices.values()] });
-  }, []);
   const refresh = useCallback(async (select?: string) => {
-    if (!native) return;
-    await readSnapshot();
-    if (select) setDeviceId(select);
-  }, [readSnapshot]);
-
-  useEffect(() => {
-    if (!native) return;
-    let stopped = false;
-    let dispose: (() => void) | undefined;
-    void (async () => {
-      dispose = await subscribeEvent<RelayEvent>("relay:event", event => {
-        if (stopped) return;
-        if (event.type === "device") {
-          const device = event.device;
-          deviceEvents.current.set(device.id, { version: ++deviceEventVersion.current, device });
-          setSnapshot(previous => previous ? { ...previous, devices: [...previous.devices.filter(d => d.id !== device.id), device] } : previous);
-        } else if (event.type === "diagnostic") {
-          const text = event.message;
-          setError(event.device === undefined ? text : { device: event.device, message: text });
-          setSnapshot(previous => previous ? { ...previous, diagnostics: [...previous.diagnostics.slice(-99), text] } : previous);
-        } else relayEvent.current(event);
-      });
-      if (stopped) { dispose(); return; }
-      await readSnapshot(() => stopped);
-      if (!stopped) setBooting(false);
-    })().catch(error => { if (!stopped) { setError(message(error)); setBooting(false); } });
-    return () => { stopped = true; dispose?.(); };
-  }, [readSnapshot]);
+    const current = await refreshSnapshot();
+    if (select && current) setDeviceId(select);
+    return current;
+  }, [refreshSnapshot]);
 
   useEffect(() => {
     if (!snapshot) return;
@@ -706,7 +669,7 @@ export default function App() {
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
     {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />两台电脑安装 Relay 和 Codex，并分别完成本机登录。</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
     {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => { void copyText(reference.href).then(() => setReferenceCopied(true)).catch(error => setError(message(error))); }}>{referenceCopied ? "已复制引用地址" : "复制引用地址"}</button>}><div className="settings-group"><div className="info-row"><span>类型</span><strong className="info-value">{referenceKind(reference.href) === "thread" ? "会话" : referenceLabels[referenceKind(reference.href) || ""] || "资源"}</strong></div><div className="info-row"><span>地址</span><span className="info-value mono">{reference.href}</span></div></div></Modal>}
-    {details && <DeviceDialog key={details.id} device={details} close={() => setDetailId(null)} changed={() => refresh()} />}
+    {details && <DeviceDialog key={details.id} device={details} close={() => setDetailId(null)} changed={async () => { await refresh(); }} />}
     </div>
   </div>;
 }

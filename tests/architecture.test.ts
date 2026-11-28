@@ -53,6 +53,23 @@ it("matches the compact navigation styles to the interaction breakpoint", () => 
   expect(block?.split("{", 1)[0].trim()).toBe(COMPACT_LAYOUT_QUERY);
 });
 
+it("routes app snapshot IPC through its adapter", () => {
+  const crossings: string[] = [];
+  for (const [file, source] of modules) {
+    if (file === "native-snapshot.ts") continue;
+    walk(source, node => {
+      if (!ts.isCallExpression(node) || !ts.isIdentifier(node.expression)) return;
+      const [name] = node.arguments;
+      if (!name || !ts.isStringLiteralLike(name)) return;
+      if ((node.expression.text === "subscribeEvent" && name.text === "relay:event") ||
+          (node.expression.text === "command" && name.text === "snapshot")) {
+        crossings.push(`${file} → ${name.text}`);
+      }
+    });
+  }
+  expect(crossings).toEqual([]);
+});
+
 it("routes native workbench IPC through its adapter", () => {
   const workbenchIpc = new Set(["relay:queue", "workbench_snapshot", "save_draft", "queue_enqueue", "queue_remove", "queue_pause", "queue_resume"]);
   const crossings: string[] = [];

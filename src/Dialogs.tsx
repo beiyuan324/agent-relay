@@ -11,7 +11,7 @@ import { android, command, copyText, mobileAction, native } from "./api";
 import type { Device, Json, Snapshot } from "./relay-types";
 import { deviceStateLabel, message } from "./presentation";
 
-export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snapshot: Snapshot | null; close: () => void; changed: (id?: string) => Promise<void>; initialUri?: string }) {
+export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snapshot: Snapshot | null; close: () => void; changed: (id?: string) => Promise<Snapshot | null>; initialUri?: string }) {
   const [tab, setTab] = useState<"invite" | "join">(android || initialUri ? "join" : "invite");
   const [mode, setMode] = useState<"lan" | "relay">("lan");
   const [address, setAddress] = useState(snapshot?.addresses[0]?.url || "");
@@ -26,11 +26,12 @@ export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snap
     let stopped = false;
     void mobileAction<boolean>("lan").then(async allowed => {
       if (!allowed) throw new Error("允许局域网访问后才能创建直连邀请");
-      const value = await command<Snapshot>("snapshot");
-      if (!stopped && value.addresses[0]) setAddress(previous => previous || value.addresses[0].url);
+      if (stopped) return;
+      const address = (await changed())?.addresses[0];
+      if (!stopped && address) setAddress(previous => previous || address.url);
     }).catch(error => { if (!stopped) setError(message(error)); });
     return () => { stopped = true; };
-  }, [tab, mode]);
+  }, [tab, mode, changed]);
   const invite = async () => {
     setBusy(true); setError("");
     try { const result = await command<Json>("create_invitation", { endpoint: mode === "lan" ? address : relay, mode }); setCreated(result); await changed(); }
