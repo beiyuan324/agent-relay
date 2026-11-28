@@ -84,6 +84,19 @@ it("routes native workbench IPC through its adapter", () => {
   }
   expect(crossings).toEqual([]);
 });
+it("claims Android launch targets only from the resume adapter", () => {
+  const crossings: string[] = [];
+  for (const [file, source] of modules) {
+    if (file === "android-resume.ts") continue;
+    walk(source, node => {
+      if (ts.isStringLiteralLike(node) && (node.text === "relay:resume" || node.text === "launchTarget")) {
+        crossings.push(`${file} → ${node.text}`);
+      }
+    });
+  }
+  expect(crossings).toEqual([]);
+});
+
 it("keeps catalog and pagination RPC in their adapters", () => {
   const owners = new Map([
     ["relay/projects", "project-catalog.ts"], ["thread/list", "thread-list.ts"], ["skills/list", "skill-catalog.ts"],

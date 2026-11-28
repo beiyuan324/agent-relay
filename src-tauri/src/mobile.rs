@@ -60,14 +60,12 @@ pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_boot(env: JNIEnv, 
     env.new_string(value).expect("启动结果").into_raw()
 }
 #[unsafe(no_mangle)]
-pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_visibility(mut env: JNIEnv, _: JClass, visible: jboolean, target: JString) {
+pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_visibility(_: JNIEnv, _: JClass, visible: jboolean) {
     let visible = visible != 0;
     let was_visible = FOREGROUND.swap(visible, Ordering::AcqRel);
     if !visible { return; }
 
-    let target: String = env.get_string(&target).map(Into::into).unwrap_or_default();
-    let value = serde_json::from_str::<Value>(&target).unwrap_or(Value::Null);
-    super::emit("relay:resume", value);
+    super::emit("relay:resume", ());
     if !was_visible {
         tauri::async_runtime::spawn(async {
             match initialize_runtime().await {

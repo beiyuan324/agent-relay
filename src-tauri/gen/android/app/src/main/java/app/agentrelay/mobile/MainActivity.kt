@@ -35,18 +35,19 @@ class MainActivity : TauriActivity() {
         RelayNative.activity = WeakReference(this)
         RelayNative.foreground = true
         RelayNative.active(true)
-        RelayNative.visibility(true, consumeTarget())
+        RelayNative.resumed(consumeTarget())
         AndroidUpdates.resumed()
     }
-    private fun consumeTarget(): String {
-        val target = intent.getStringExtra("relayTarget") ?: if (intent.data?.scheme == "relay" && intent.data?.host == "connect") JSONObject().put("uri", intent.dataString).toString() else "{}"
-        intent.removeExtra("relayTarget"); intent.data = null
-        if (target != "{}") RelayNative.launchTarget = target
+    private fun consumeTarget(): String? {
+        val uri = intent.data?.takeIf { it.scheme == "relay" && it.host == "connect" }
+        val target = intent.getStringExtra("relayTarget") ?: uri?.let { JSONObject().put("uri", it.toString()).toString() }
+        intent.removeExtra("relayTarget")
+        intent.data = null
         return target
     }
     override fun onPause() {
         RelayNative.foreground = false
-        RelayNative.visibility(false, "{}")
+        RelayNative.visibility(false)
         if (!RelayNative.backgroundEnabled) RelayNative.active(false)
         super.onPause()
     }
@@ -54,7 +55,7 @@ class MainActivity : TauriActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (RelayNative.foreground) {
-            RelayNative.visibility(true, consumeTarget())
+            RelayNative.resumed(consumeTarget())
         }
     }
     override fun onDestroy() {

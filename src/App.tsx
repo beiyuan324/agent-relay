@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, Archive, ArchiveRestore, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, CircleHelp, FileCode2, Folder, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, X } from "lucide-react";
-import { android, call, command, copyText, mobileAction, native, subscribeEvent } from "./api";
+import { android, call, command, copyText, mobileAction, native } from "./api";
+import { useAndroidResume, type AndroidLaunchTarget } from "./android-resume";
 import type { CollaborationMode, Json } from "./relay-types";
 import { useNativeSnapshot, type RelayDisplayError } from "./native-snapshot";
 import { deviceStateLabel, relativeTime, threadTitle, message } from "./presentation";
@@ -28,7 +29,7 @@ import { applyTheme } from "./theme";
 
 declare global { interface Window { __relayBack?: () => boolean } }
 
-type Dialog = "pair" | "settings" | "new" | "diagnostics" | "help" | null;
+type Dialog = { kind: "pair"; id: number; initialUri: string } | "settings" | "new" | "diagnostics" | "help" | null;
 const collapsedProjectsKey = "relay.collapsedProjects";
 const deviceSidebarKey = "relay.deviceSidebarCollapsed";
 const referenceLabels: Record<string, string> = { plugin: "插件", app: "应用", file: "文件" };
@@ -47,10 +48,12 @@ export default function App() {
   const [mobilePage, setMobilePage] = useState<"list" | "conversation">(() => android && localStorage.getItem("relay.mobile.page") === "conversation" ? "conversation" : "list");
   const [approvalSheet, setApprovalSheet] = useState(false);
   const [composerOptions, setComposerOptions] = useState(false);
-  const [pairUri, setPairUri] = useState("");
-  const [pendingTarget, setPendingTarget] = useState<Json | null>(null);
-  const [notificationRequest, setNotificationRequest] = useState<Json | null>(null);
+  const [pendingTarget, setPendingTarget] = useState<AndroidLaunchTarget | null>(null);
+  const [notificationRequest, setNotificationRequest] = useState<AndroidLaunchTarget | null>(null);
   const [dialog, setDialog] = useState<Dialog>(null);
+  const pairDialog = typeof dialog === "object" ? dialog : null;
+  const pairDialogId = useRef(0);
+  const openPair = (initialUri = "") => setDialog({ kind: "pair", id: ++pairDialogId.current, initialUri });
   const [commandDialog, setCommandDialog] = useState<CommandDialogState | null>(null);
   const [promptCatalog, setPromptCatalog] = useState<{ device: string; commands: SlashCommand[]; error?: string }>({ device: "", commands: [] });
   const [modeCatalog, setModeCatalog] = useState<{ device: string; modes: Json[]; error?: string }>({ device: "", modes: [] });
@@ -133,7 +136,7 @@ export default function App() {
   useEffect(() => {
     if (!snapshot) return;
     if (details?.state === "pending" && !details.approved) promptedPairs.current.add(details.id);
-    if (details || (dialog !== null && dialog !== "pair")) return;
+    if (details || (dialog !== null && !pairDialog)) return;
     const pending = snapshot.devices.find(device => device.state === "pending" && device.peer && !device.approved && !promptedPairs.current.has(device.id));
     if (!pending) return;
     promptedPairs.current.add(pending.id);
@@ -187,32 +190,28 @@ export default function App() {
       });
     }
   }, [drafts]);
-  const resumeAction = useRef<(target: Json) => void>(() => {});
-  resumeAction.current = target => {
-    void refresh().then(() => {
-      if (target.uri) { setPairUri(target.uri); setDialog("pair"); return; }
-      if (target.device) {
-        if (target.device === deviceId && available) workbench.refresh();
-        setDeviceId(target.device); setPendingTarget(target);
-      } else if (workbench.selected && available) workbench.refresh();
-    }).catch(error => setError(message(error)));
-  };
+  useAndroidResume(refreshSnapshot, target => {
+    if (target?.uri) {
+      setPendingTarget(null);
+      setNotificationRequest(null);
+      openPair(target.uri);
+    } else if (target?.device) {
+      if (target.device === deviceId && available) workbench.refresh();
+      setNotificationRequest(null);
+      setDeviceId(target.device);
+      setPendingTarget(target);
+    } else if (workbench.selected && available) workbench.refresh();
+  }, setError);
   useEffect(() => {
-    if (!android) return;
-    let stopped = false;
-    let dispose: (() => void) | undefined;
-    void subscribeEvent<Json>("relay:resume", target => { if (!stopped) resumeAction.current(target); }).then(async unlisten => { if (stopped) { unlisten(); return; } dispose = unlisten; const target = await mobileAction("launchTarget"); if (!stopped && (target.device || target.uri)) resumeAction.current(target); }).catch(error => setError(message(error)));
-    return () => { stopped = true; dispose?.(); };
-  }, []);
-  useEffect(() => {
-    if (!pendingTarget || pendingTarget.device !== deviceId || !available) return;
-    setPendingTarget(null);
+    if (!pendingTarget || pendingTarget.device !== deviceId) return;
     if (pendingTarget.threadId) {
+      if (!available) return;
       setMobilePage("conversation");
-      if (pendingTarget.requestId) setNotificationRequest(pendingTarget);
+      if (pendingTarget.requestId !== undefined) setNotificationRequest(pendingTarget);
       void workbench.open(pendingTarget.threadId);
     } else if (device?.state === "pending") setDetailId(device.id);
-  }, [pendingTarget, deviceId, available]);
+    setPendingTarget(null);
+  }, [pendingTarget, deviceId, available, device?.state]);
   useEffect(() => {
     if (!android || !deviceId) return;
     localStorage.setItem("relay.mobile.device", deviceId);
@@ -577,7 +576,7 @@ export default function App() {
     <aside className={`device-sidebar ${sidebarOverlay ? "is-overlay" : ""}`} id="device-sidebar" ref={devicePanel} tabIndex={sidebarOverlay ? -1 : undefined} role={sidebarOverlay ? "dialog" : undefined} aria-modal={sidebarOverlay || undefined} aria-label="设备与设置">
       <div className="device-sidebar-header">
         <h2 className="device-sidebar-title">设备</h2>
-        <div className="sidebar-actions"><button className="icon-button" title="添加设备" aria-label="添加设备" onClick={() => setDialog("pair")}><Plus size={17} /></button>
+        <div className="sidebar-actions"><button className="icon-button" title="添加设备" aria-label="添加设备" onClick={() => openPair()}><Plus size={17} /></button>
         <button className="icon-button sidebar-toggle" title={sidebarExpanded ? "收起设备栏" : "展开设备栏"} aria-label={sidebarExpanded ? "收起设备栏" : "展开设备栏"} aria-expanded={sidebarExpanded} aria-controls="device-sidebar" onClick={toggleSidebar}>{sidebarExpanded ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}</button></div>
       </div>
       {!android && snapshot?.capabilities.localExecution !== false && <button className={`device-item ${local ? "selected" : ""}`} title={`${snapshot?.settings.identity.name || "这台电脑"} · ${native ? "本机 Codex" : "桌面预览"}`} aria-label={`${snapshot?.settings.identity.name || "这台电脑"}（本机）`} aria-pressed={local} onClick={() => { setDeviceId("local"); setSidebarOverlay(false); setError(""); }}><span className="device-icon"><Laptop size={19} /><span className={`status-dot device-status ${native && snapshot ? "connected" : ""}`} aria-hidden="true" /></span><span className="device-copy"><strong>{snapshot?.settings.identity.name || "这台电脑"}</strong></span></button>}
@@ -615,7 +614,7 @@ export default function App() {
       {workbench.projectsError && <div className="project-sync-error" role="status"><AlertCircle size={14} /><span>{workbench.projectsError}</span></div>}
       <div className="thread-list" aria-busy={workbench.loading || workbench.projectsLoading}>
         {renderProjectGroups(groupProjects, false)}
-        {!workbench.threads.length && !groupProjects.length && !workbench.loading && !workbench.projectsLoading && <div className="thread-list-empty">{!available ? deviceId ? "连接电脑后查看会话" : "添加电脑，随时继续工作" : searching ? "没有匹配的会话" : "暂无会话"}{mobile && !available && <button className="primary" onClick={() => { setPairUri(""); setDialog("pair"); }}><Plus size={18} />添加设备</button>}</div>}
+        {!workbench.threads.length && !groupProjects.length && !workbench.loading && !workbench.projectsLoading && <div className="thread-list-empty">{!available ? deviceId ? "连接电脑后查看会话" : "添加电脑，随时继续工作" : searching ? "没有匹配的会话" : "暂无会话"}{mobile && !available && <button className="primary" onClick={() => openPair()}><Plus size={18} />添加设备</button>}</div>}
         {workbench.projectsLoading && !projects.length && <div className="list-loading"><Loader2 size={17} className="spin" />正在同步 Codex 项目…</div>}
         {workbench.loading && !workbench.threads.length && <div className="list-loading"><Loader2 size={17} className="spin" />正在读取会话…</div>}
         {workbench.nextCursor && <button className="load-older" disabled={!available || workbench.loading} onClick={() => void workbench.loadMore()}>加载更多会话</button>}
@@ -675,7 +674,7 @@ export default function App() {
     {composerOptions && <Modal title="模型与模式" close={() => setComposerOptions(false)} footer={<button className="primary full" onClick={() => setComposerOptions(false)}>完成</button>}>{composerSelectors}</Modal>}
     {approvalSheet && <Modal title="待处理审批" subtitle={deviceName} wide close={() => setApprovalSheet(false)}>{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</Modal>}
     {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
-    {dialog === "pair" && <PairDialog initialUri={pairUri} snapshot={snapshot} close={() => setDialog(null)} changed={refresh} />}
+    {pairDialog && <PairDialog key={pairDialog.id} initialUri={pairDialog.initialUri} snapshot={snapshot} close={() => setDialog(current => current === pairDialog ? null : current)} changed={refresh} />}
     {dialog === "settings" && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}
     {dialog === "diagnostics" && <DiagnosticsDialog snapshot={snapshot} close={() => setDialog(null)} />}
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}

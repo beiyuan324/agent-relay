@@ -11,6 +11,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.lang.ref.WeakReference
+import java.util.concurrent.atomic.AtomicReference
 
 object RelayNative {
     const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
@@ -19,13 +20,13 @@ object RelayNative {
     lateinit var context: Context
     var activity = WeakReference<MainActivity>(null)
     @Volatile var foreground = false
-    @Volatile var launchTarget = "{}"
+    private val launchTarget = AtomicReference<String?>()
     private val handler = Handler(Looper.getMainLooper())
     private val preferences get() = context.getSharedPreferences("relay", Context.MODE_PRIVATE)
     val backgroundEnabled get() = preferences.getBoolean("background", true)
     @JvmStatic external fun configure()
     @JvmStatic external fun boot(): String
-    @JvmStatic external fun visibility(visible: Boolean, target: String)
+    @JvmStatic external fun visibility(visible: Boolean)
     @JvmStatic external fun sendEvent(name: String, data: String)
     @JvmStatic external fun networkChanged()
     @JvmStatic external fun active(enabled: Boolean)
@@ -34,6 +35,10 @@ object RelayNative {
         context = appContext.applicationContext
         configure()
         channels()
+    }
+    fun resumed(target: String?) {
+        if (target != null) launchTarget.set(target)
+        visibility(true)
     }
     private fun channels() {
         val manager = context.getSystemService(NotificationManager::class.java)
@@ -117,7 +122,7 @@ object RelayNative {
             "deleteSecret" -> { PairingCredentials.delete(context, value.getString("id")); true }
             "startBackground" -> { startBackground(); true }
             "status" -> status()
-            "launchTarget" -> { val target = JSONObject(launchTarget); launchTarget = "{}"; target }
+            "launchTarget" -> launchTarget.getAndSet(null)?.let { JSONObject(it) } ?: JSONObject()
             "lan" -> activity.get()?.ensureLocalNetwork() ?: error("请先打开 Relay 后授权局域网访问")
             "lanStatus" -> localNetworkAllowed()
             "background" -> {
