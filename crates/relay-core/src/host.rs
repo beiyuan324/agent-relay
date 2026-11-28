@@ -519,6 +519,13 @@ impl Host {
         self.publish_event(AppEvent::Diagnostic { message, device: None });
     }
     fn codex_event(&self, device: String, message: Value) {
+        match message["method"].as_str() {
+            // 已发布的旧版 Relay 在完成事件之后还会转发 Codex 的原始编号。
+            Some(CODEX_REQUEST_RESOLVED) => return,
+            Some(APPROVAL_RESOLVED) if message.get("id").is_some()
+                || message["params"]["id"].as_str().is_none_or(str::is_empty) => return,
+            _ => {}
+        }
         self.publish_event(AppEvent::Codex { device, message });
     }
     fn publish_event(&self, mut event: AppEvent) {
@@ -595,6 +602,30 @@ mod tests {
             let AppEvent::Codex { message, .. } = receiver.try_recv().unwrap() else { panic!("预期收到 Codex 事件"); };
             assert_eq!(message["relaySequence"], expected);
         }
+    }
+
+    #[test]
+    fn older_peer_approval_events_only_publish_the_relay_id() {
+        let host = Host::new(Settings::default());
+        let mut receiver = host.subscribe();
+        host.codex_event("peer".into(), serde_json::json!({
+            "method": "serverRequest/resolved", "params": {"requestId": "approval", "threadId": "thread"}
+        }));
+        host.codex_event("peer".into(), serde_json::json!({
+            "method": "relay/approvalResolved", "params": {"requestId": "approval"}
+        }));
+        host.codex_event("peer".into(), serde_json::json!({
+            "id": "unexpected-request-id", "method": "relay/approvalResolved", "params": {"id": "approval"}
+        }));
+        assert!(matches!(receiver.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+
+        host.codex_event("peer".into(), serde_json::json!({
+            "method": "relay/approvalResolved", "params": {"id": "approval"}
+        }));
+        let AppEvent::Codex { device, message } = receiver.try_recv().unwrap() else { panic!("预期收到设备审批完成事件"); };
+        assert_eq!(device, "peer");
+        assert_eq!(message["params"]["id"], "approval");
+        assert_eq!(message["relaySequence"], 1);
     }
 
     #[test]

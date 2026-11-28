@@ -122,3 +122,9 @@ Rust `Workbench` 在保存和入队事务中使用同一草稿更新入口。临
 `src-tauri/gen/android/toolchain.properties` 定义编译及目标 SDK、Build Tools 和 NDK 版本。Gradle 读取配置，CI 安装对应组件并用同一 Build Tools 校验发布包，Windows 脚本从配置取得默认 NDK。开发指南的安装命令直接读取该配置。
 
 Windows 的 Tauri 符号链接失败时，脚本从 Cargo 元数据取得实际输出目录，再调用工程自带的 Gradle Wrapper 打包。这样可从隔离工作树使用共享的 `CARGO_TARGET_DIR`。Windows 仍可用 `NDK_HOME` 指定已安装的 NDK 路径。
+
+## D21 Relay 审批完成事件使用 Relay 编号
+
+Codex 适配器保留原始 RPC 编号到 Relay 审批编号的对应关系。本地提交决定写入成功后，或 Codex 通知对应请求已完成时，适配器发布 `relay/approvalResolved`，载荷为 `params.id` 中的 Relay 编号。
+
+已发布的旧版执行端还会发送额外的 `serverRequest/resolved`。`Host` 在应用广播前过滤这条消息，并校验审批完成事件的形状。队列、WebView 和 Android 通知都以 Relay 编号更新。WebView 在提交成功后继续立即更新，并与广播共用同一个状态入口。

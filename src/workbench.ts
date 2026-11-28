@@ -97,8 +97,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
   }, [availableDevices, device, available]);
 
-  const recordApproval = useCallback((target: string, id: string, request?: Json) => {
-    approvalUpdates.current[target]?.set(String(id), { sequence: ++sequence.current, request });
+  const updateApproval = useCallback((target: string, id: string, request?: Json) => {
+    approvalUpdates.current[target]?.set(id, { sequence: ++sequence.current, request });
+    setRequests(previous => {
+      const requests = (previous[target] || []).filter(row => String(row.id) !== id);
+      if (request) requests.push(request);
+      return { ...previous, [target]: requests };
+    });
   }, []);
 
   useEffect(() => {
@@ -418,13 +423,12 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       return;
     }
     if (value.id !== undefined && value.method) {
-      recordApproval(target, String(value.id), value);
-      setRequests(previous => ({ ...previous, [target]: [...(previous[target] || []).filter(r => r.id !== value.id), value] }));
+      updateApproval(target, String(value.id), value);
       return;
     }
-    if (value.method === "relay/approvalResolved" || value.method === "serverRequest/resolved") {
-      recordApproval(target, String(p.id ?? p.requestId));
-      setRequests(previous => ({ ...previous, [target]: (previous[target] || []).filter(r => r.id !== (p.id || p.requestId)) }));
+    if (value.method === "relay/approvalResolved") {
+      updateApproval(target, p.id);
+      return;
     }
     if (value.method === "project/changed" || value.method === "thread/project/updated") {
       if (target === active.current.device) {
@@ -464,7 +468,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, recordApproval, setCache, updateCommand]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, setCache, updateApproval, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -680,8 +684,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       throw new Error("请先成功接续当前会话，再处理审批");
     }
     await call(target, "relay/approval", { id, result });
-    recordApproval(target, id);
-    setRequests(previous => ({ ...previous, [target]: (previous[target] || []).filter(request => request.id !== id) }));
+    updateApproval(target, id);
   };
   const older = async () => {
     if (!selected || !olderCursor || opening || !available) return;

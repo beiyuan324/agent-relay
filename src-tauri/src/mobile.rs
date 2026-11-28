@@ -1,6 +1,6 @@
 use anyhow::{anyhow, Result};
 use jni::{objects::{GlobalRef, JClass, JString, JValue}, sys::{jboolean, jstring}, JNIEnv, JavaVM};
-use relay_core::AppEvent;
+use relay_core::{AppEvent, APPROVAL_RESOLVED};
 use serde_json::{json, Value};
 use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock}};
 use tauri::plugin::{Builder, TauriPlugin};
@@ -37,7 +37,7 @@ pub fn device_name() -> Result<String> { Ok(call("deviceName", Value::Null)?.as_
 pub fn start_background() -> Result<()> { call("startBackground", Value::Null)?; Ok(()) }
 pub fn notify(event: &AppEvent) {
     let relevant = match event {
-        AppEvent::Codex { message, .. } => message.get("id").is_some() || matches!(message["method"].as_str(), Some("turn/completed"|"relay/approvalResolved"|"serverRequest/resolved")),
+        AppEvent::Codex { message, .. } => message.get("id").is_some() || matches!(message["method"].as_str(), Some("turn/completed" | APPROVAL_RESOLVED)),
         AppEvent::Device { device } => device.state == "pending",
         _ => false,
     };

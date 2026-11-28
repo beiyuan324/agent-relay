@@ -58,11 +58,12 @@ it("does not resurrect approvals resolved during the initial snapshot", async ()
   rpc.mockImplementation(async (_device: string, method: string) => method === "relay/pending" ? pending.promise : { data: [] });
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await act(async () => {
+    result.current.event(event("serverRequest/resolved", { requestId: "keep" }));
     result.current.event(event("relay/approvalResolved", { id: "resolved" }));
     result.current.event(event("item/commandExecution/requestApproval", {}, "new"));
-    pending.resolve({ requests: [{ id: "resolved" }] });
+    pending.resolve({ requests: [{ id: "keep" }, { id: "resolved" }] });
   });
-  expect(result.current.requests.map(request => request.id)).toEqual(["new"]);
+  expect(result.current.requests.map(request => request.id)).toEqual(["keep", "new"]);
 });
 it("ignores pending snapshots from an exited process", async () => {
   const pending = deferred();

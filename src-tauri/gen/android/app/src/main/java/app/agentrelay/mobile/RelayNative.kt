@@ -82,8 +82,8 @@ object RelayNative {
         val message = event.getJSONObject("message")
         val method = message.optString("method")
         val params = message.optJSONObject("params") ?: JSONObject()
-        if (method == "relay/approvalResolved" || method == "serverRequest/resolved") {
-            manager.cancel(("approval:" + device + ":" + params.optString("id", params.optString("requestId"))).hashCode())
+        if (method == "relay/approvalResolved") {
+            manager.cancel(("approval:" + device + ":" + params.getString("id")).hashCode())
             return
         }
         if (foreground) return

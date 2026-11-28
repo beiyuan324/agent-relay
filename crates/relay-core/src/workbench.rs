@@ -1,4 +1,4 @@
-use crate::{host::Host, storage, AppEvent};
+use crate::{host::Host, storage, AppEvent, APPROVAL_RESOLVED};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -311,11 +311,11 @@ impl Workbench {
                 }
                 let params = &message["params"];
                 match method {
-                    "relay/approvalResolved" | "serverRequest/resolved" => {
+                    APPROVAL_RESOLVED => {
                         state.approval_sequence += 1;
                         let sequence = state.approval_sequence;
-                        let id = params.get("id").or_else(|| params.get("requestId")).and_then(Value::as_str).unwrap_or("").to_owned();
-                        state.approval_updates.insert((device.clone(), id), (sequence, None));
+                        let id = params["id"].as_str().expect("Host 发布的审批完成事件应包含 Relay 审批编号");
+                        state.approval_updates.insert((device.clone(), id.into()), (sequence, None));
                         for (queue_key, session) in &mut state.sessions {
                             if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.blocked = false; }
                         }

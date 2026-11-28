@@ -1,4 +1,4 @@
-use crate::pending::PendingRequests;
+use crate::{model::{APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::PendingRequests};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
@@ -14,6 +14,9 @@ pub struct Codex {
 struct Installation { configured: String, executable: Option<PathBuf> }
 struct WriteJob { data: Vec<u8>, done: oneshot::Sender<Result<(), String>> }
 struct Approval { rpc_id: Value, message: Value }
+fn publish_approval_resolved(events: &broadcast::Sender<Value>, id: &str) {
+    let _ = events.send(json!({"method": APPROVAL_RESOLVED, "params": {"id": id}}));
+}
 struct Client {
     writer: mpsc::Sender<WriteJob>,
     pending: PendingRequests,
@@ -123,6 +126,12 @@ impl Codex {
                     ensure!(size <= crate::model::MAX_MESSAGE, "Codex 消息超过大小限制");
                     let Ok(mut msg) = serde_json::from_str::<Value>(&line) else { continue };
                     if msg.get("method").is_some() {
+                        if msg["method"] == CODEX_REQUEST_RESOLVED {
+                            if let Some(rpc_id) = msg["params"].get("requestId") {
+                                reader_client.resolve_server_request(rpc_id, &events);
+                            }
+                            continue;
+                        }
                         if let Some(rpc_id) = msg.get("id").cloned() {
                             let id = uuid::Uuid::new_v4().to_string();
                             msg["id"] = json!(id);
@@ -148,15 +157,6 @@ impl Codex {
                                 if let Some(thread) = msg["params"]["threadId"].as_str() {
                                     lock(&reader_client.unmaterialized).remove(thread);
                                     lock(&reader_client.active).remove(thread);
-                                }
-                            }
-                            "serverRequest/resolved" => {
-                                let rpc_id = &msg["params"]["requestId"];
-                                let mut approvals = lock(&reader_client.approvals);
-                                let resolved: Vec<_> = approvals.iter().filter(|(_,a)|a.rpc_id==*rpc_id).map(|(id,_)|id.clone()).collect();
-                                for id in resolved {
-                                    approvals.remove(&id);
-                                    let _=events.send(json!({"method":"relay/approvalResolved","params":{"id":id}}));
                                 }
                             }
                             _ => {}
@@ -252,7 +252,7 @@ impl Codex {
             if let Err(error) = client.write(json!({"id":approval.rpc_id.clone(),"result":result})).await {
                 lock(&client.approvals).insert(id.into(),approval); return Err(error);
             }
-            let _ = self.events.send(json!({"method":"relay/approvalResolved","params":{"id":id}}));
+            publish_approval_resolved(&self.events, id);
             return Ok(json!({}));
         }
         ensure!(matches!(method,"thread/list"|"thread/read"|"thread/start"|"thread/resume"|"thread/archive"|"thread/unarchive"|"thread/turns/list"|"thread/items/list"|"thread/compact/start"|"thread/fork"|"thread/name/set"|"thread/goal/get"|"thread/goal/set"|"thread/goal/clear"|"review/start"|"collaborationMode/list"|"mcpServerStatus/list"|"account/rateLimits/read"|"turn/start"|"turn/interrupt"|"model/list"|"account/read"|"fuzzyFileSearch"|"app/list"|"skills/list"), "不支持的 Codex 操作");
@@ -461,6 +461,14 @@ impl Codex {
     }
 }
 impl Client {
+    fn resolve_server_request(&self, rpc_id: &Value, events: &broadcast::Sender<Value>) {
+        lock(&self.approvals).retain(|id, approval| {
+            if &approval.rpc_id != rpc_id { return true; }
+            publish_approval_resolved(events, id);
+            false
+        });
+    }
+
     async fn lock_thread(&self, thread: &str) -> tokio::sync::OwnedMutexGuard<()> {
         let start_lock = lock(&self.start_locks).entry(thread.into()).or_insert_with(||Arc::new(Mutex::new(()))).clone();
         start_lock.lock_owned().await
@@ -522,6 +530,21 @@ mod tests {
             archived: StdMutex::new(HashSet::new()), resume_lock: Mutex::new(()),
             start_locks: StdMutex::new(HashMap::new()), ended: CancellationToken::new(), process_exited: CancellationToken::new(),
         })
+    }
+
+    #[test]
+    fn server_request_completion_publishes_only_matching_relay_ids() {
+        let (writer, _) = mpsc::channel(4);
+        let client = client(writer);
+        let (events, mut receiver) = broadcast::channel(4);
+        for (id, rpc_id) in [("relay-id", json!(7)), ("other-id", json!("7"))] {
+            lock(&client.approvals).insert(id.into(), Approval { rpc_id, message: json!({"id": id}) });
+        }
+        client.resolve_server_request(&json!(7), &events);
+        client.resolve_server_request(&json!(7), &events);
+        assert_eq!(receiver.try_recv().unwrap(), json!({"method": "relay/approvalResolved", "params": {"id": "relay-id"}}));
+        assert!(matches!(receiver.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        assert!(lock(&client.approvals).contains_key("other-id"));
     }
 
     #[tokio::test]
