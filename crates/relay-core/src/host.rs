@@ -92,7 +92,7 @@ impl Host {
                 tokio::spawn(async move {
                     let route=Arc::new(StdMutex::new(String::new()));
                     let capture=route.clone();
-                    let config=tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default().max_message_size(Some(1024*1024)).max_frame_size(Some(1024*1024));
+                    let config = net::websocket_config();
                     let socket=tokio::time::timeout(Duration::from_secs(10),tokio_tungstenite::accept_hdr_async_with_config(stream,move |request:&Request,response:Response| {
                         *capture.lock().unwrap_or_else(|e|e.into_inner())=request.uri().path().to_string(); Ok(response)
                     },Some(config))).await;
@@ -101,7 +101,7 @@ impl Host {
                     let peers:Vec<_>=host.peers.read().await.values().cloned().collect();
                     for peer in peers {
                         let cfg=peer.config.read().await.clone();
-                        if !peer.code.is_empty() && cfg.mode==ConnectionMode::Lan && cfg.role==Role::Responder && crypto::routing_token(&peer.code).is_ok_and(|token|path==format!("/c/{token}/__alma_e2e__")) {
+                        if !peer.code.is_empty() && cfg.mode==ConnectionMode::Lan && cfg.role==Role::Responder && crypto::routing_token(&peer.code).is_ok_and(|token| path == net::client_path(&token)) {
                             host.session(peer.clone(),net::bridge(socket,peer.cancel.child_token()),false).await;return;
                         }
                     }
@@ -138,7 +138,7 @@ impl Host {
             let config=peer.config.read().await.clone();
             let result:Result<Transport>=async {
                 let mut url=net::endpoint(&config.endpoint,config.mode==ConnectionMode::Relay)?;
-                url.set_path(&format!("/c/{}/__alma_e2e__",crypto::routing_token(&peer.code)?));
+                url.set_path(&net::client_path(&crypto::routing_token(&peer.code)?));
                 net::connect(url,peer.cancel.child_token()).await
             }.await;
             match result {

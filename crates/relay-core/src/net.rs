@@ -3,9 +3,17 @@ use futures_util::{SinkExt, StreamExt};
 use serde_json::Value;
 use std::time::{Duration, Instant};
 use tokio::{io::{AsyncRead, AsyncWrite}, sync::mpsc};
-use tokio_tungstenite::{tungstenite::Message, WebSocketStream};
+use tokio_tungstenite::{tungstenite::{protocol::WebSocketConfig, Message}, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 use url::Url;
+
+pub(crate) const E2E_PATH: &str = "/__alma_e2e__";
+
+pub(crate) fn client_path(token: &str) -> String { format!("/c/{token}{E2E_PATH}") }
+
+pub(crate) fn websocket_config() -> WebSocketConfig {
+    WebSocketConfig::default().max_message_size(Some(1024 * 1024)).max_frame_size(Some(1024 * 1024))
+}
 
 #[derive(Debug)]
 pub enum Wire { Text(String), Binary(Vec<u8>), Close(u16) }
@@ -88,8 +96,7 @@ where S: AsyncRead + AsyncWrite + Send + Unpin + 'static {
     Transport { outgoing, incoming }
 }
 pub async fn connect(url: Url, cancel: CancellationToken) -> Result<Transport> {
-    let config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(1024 * 1024)).max_frame_size(Some(1024 * 1024));
+    let config = websocket_config();
     let (socket, _) = tokio::time::timeout(Duration::from_secs(20),tokio_tungstenite::connect_async_with_config(url.as_str(),Some(config),false)).await.map_err(|_|anyhow!("连接超时"))?.map_err(|error|anyhow!("无法连接设备：{error}"))?;
     Ok(bridge(socket,cancel))
 }

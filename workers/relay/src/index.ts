@@ -1,20 +1,15 @@
-// relay-e2e/v1 relay server for Cloudflare Workers.
-// Behavior spec: PROTOCOL.md §3-§5. The server is a blind byte pump:
-// it routes by sha256(routingToken), assigns tunnel ids, wraps/unwraps
-// wmsg frames, and never sees plaintext (E2E is enforced by path design).
-//
-// Sockets use the WebSocket Hibernation API: the isolate is evicted while
-// connections stay open, so idle duration bills ~zero. (With plain
-// ws.accept() the always-on agent sockets pinned their DOs in memory 24/7
-// — 2 x 86,400s x 0.125GB = 21.6k GB-s/day against the 13k free tier.)
-// Per-socket state therefore lives in the socket attachment (role, tunnel
-// id, pending deadline) and in storage (early-frame buffer), never in
-// closures — those die with the isolate.
+// Cloudflare Workers 转发 relay-e2e/v1 隧道帧。协议见 docs/architecture/tunnel.md。
+// WebSocket 休眠会回收实例。连接角色、隧道 ID 和截止时间从附件恢复，
+// 等待注册期间的早期帧保存在 Durable Object storage。
 
 export interface Env {
   RELAY_ROOM: DurableObjectNamespace;
 }
 
+const AGENT_PATH = "/agent";
+const CLIENT_PREFIX = "/c/";
+const E2E_PATH = "/__alma_e2e__";
+const clientRoute = new RegExp(`^${CLIENT_PREFIX}([A-Za-z0-9_-]{16,64})${E2E_PATH}/?$`);
 const encoder = new TextEncoder();
 
 async function sha256Hex(s: string): Promise<string> {
@@ -67,7 +62,7 @@ export default {
     // Desktop agent registration. The original request is forwarded verbatim:
     // stub.fetch() must carry the Upgrade header for the WS handshake to
     // survive the hop into the Durable Object.
-    if (url.pathname === "/agent") {
+    if (url.pathname === AGENT_PATH) {
       const th = url.searchParams.get("th") ?? "";
       if (!/^[0-9a-f]{64}$/.test(th)) return new Response("bad token hash", { status: 400 });
       const stub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(th));
@@ -76,7 +71,7 @@ export default {
 
     // Phone E2E connection. Same verbatim-forward rule; the DO identifies
     // the role from the pathname.
-    const m = url.pathname.match(/^\/c\/([A-Za-z0-9_-]{16,64})\/__alma_e2e__\/?$/);
+    const m = url.pathname.match(clientRoute);
     if (m) {
       const th = await sha256Hex(m[1]);
       const stub = env.RELAY_ROOM.get(env.RELAY_ROOM.idFromName(th));
@@ -101,11 +96,11 @@ export class RelayRoom implements DurableObject {
     if (request.headers.get("Upgrade") !== "websocket") return new Response("expected websocket", { status: 426 });
     const url = new URL(request.url);
     const [client, server] = Object.values(new WebSocketPair());
-    if (url.pathname === "/agent") {
+    if (url.pathname === AGENT_PATH) {
       // Registered only on the "register" frame, not on connect.
       server.serializeAttachment({ role: "agent", reg: false } as AgentAtt);
       this.#state.acceptWebSocket(server, ["agent"]);
-    } else if (url.pathname.startsWith("/c/")) {
+    } else if (url.pathname.startsWith(CLIENT_PREFIX)) {
       // Decide the phone's fate synchronously — no awaits before the
       // attachment is in place, so the first frame can never race it.
       const agent = this.#agentSocket();
@@ -117,11 +112,8 @@ export class RelayRoom implements DurableObject {
       if (att.id && agent) {
         // wopen must precede any wmsg: the agent drops frames for tunnels
         // it hasn't opened. A failed send kills the tunnel at birth.
-        if (!this.#send(agent, JSON.stringify({ t: "wopen", id: att.id, path: "/__alma_e2e__" }))) {
-          this.#phones.delete(att.id);
+        if (!this.#announceTunnel(agent, server, att.id)) {
           this.#close(server, 1011, "agent disconnected");
-        } else {
-          this.#phones.set(att.id, server);
         }
       } else {
         await this.#armPendingAlarm();
@@ -296,13 +288,12 @@ export class RelayRoom implements DurableObject {
     att.id = id;
     att.deadline = null;
     ws.serializeAttachment(att);
-    if (!this.#send(agent, JSON.stringify({ t: "wopen", id, path: "/__alma_e2e__" }))) {
+    if (!this.#announceTunnel(agent, ws, id)) {
       att.id = null;
       ws.serializeAttachment(att);
       this.#close(ws, 1011, "agent disconnected");
       return null;
     }
-    this.#phones.set(id, ws);
     const key = EARLY(att.pid);
     const early = await this.#state.storage.get<{ s?: string; b?: string }[]>(key);
     if (early) {
@@ -312,6 +303,12 @@ export class RelayRoom implements DurableObject {
       await this.#state.storage.delete(key);
     }
     return id;
+  }
+
+  #announceTunnel(agent: WebSocket, phone: WebSocket, id: string): boolean {
+    if (!this.#send(agent, JSON.stringify({ t: "wopen", id, path: E2E_PATH }))) return false;
+    this.#phones.set(id, phone);
+    return true;
   }
 
   // Earliest deadline among still-pending phones; setAlarm replaces the

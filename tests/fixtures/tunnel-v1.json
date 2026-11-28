@@ -1,0 +1,13 @@
+{
+  "testPairingCode": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+  "agentPath": "/agent?th=957a016324c02ad384a2ff7e9004f57a13b8f1bde3859a0d01f079e15de60dbc",
+  "clientPath": "/c/r5k9q7hxcQ5W2GV4xpaBrg/__alma_e2e__",
+  "register": { "t": "register", "tokenHash": "957a016324c02ad384a2ff7e9004f57a13b8f1bde3859a0d01f079e15de60dbc", "name": "测试设备" },
+  "registered": { "t": "registered" },
+  "open": { "t": "wopen", "id": "fixture-tunnel", "path": "/__alma_e2e__" },
+  "opened": { "t": "wopened", "id": "fixture-tunnel" },
+  "clientText": { "t": "wmsg", "id": "fixture-tunnel", "s": "握手" },
+  "agentBinary": { "t": "wmsg", "id": "fixture-tunnel", "b": "AAH/" },
+  "binaryBytes": [0, 1, 255],
+  "close": { "t": "wclose", "id": "fixture-tunnel", "code": 1000 }
+}

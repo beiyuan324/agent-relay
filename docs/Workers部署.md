@@ -43,12 +43,7 @@ routes = [{ pattern = "relay.example.com", custom_domain = true }]
 
 ## 传输协议
 
-- 发起邀请端：`/agent?th=sha256(routingToken)`，发送 `register`。
-- 加入端：`/c/<routingToken>/__alma_e2e__`。
-- Worker 生成 tunnel ID，封装／拆解 `wopen/wmsg/wclose`。
-- P-256、HKDF 与 AES-GCM 握手在桌面端完成，Worker 不具有会话解密密钥。
-- 控制消息在加密前按 128 KiB 分片，经密文和 Base64 包装后保持低于 1 MiB。
-- 每对设备至多一个活动控制隧道；同一加密隧道支持双方 Codex 请求与事件。
+Worker 根据邀请端与加入端使用的路由确定房间，然后转发端到端加密会话。两端使用的路径、帧与关闭码见[隧道协议](./architecture/tunnel.md)。
 
 中继兼容 relay-kit 的路由与加密握手，但 Relay 的加密后内容是自定义双向 Codex 控制消息，不是 relay-kit 手机端通用 HTTP 代理。因此不能把原项目的手机客户端当作 Relay 工作台使用。
 
