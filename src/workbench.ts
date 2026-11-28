@@ -19,7 +19,6 @@ interface ComposerOptions {
 }
 
 type Session = { ready: boolean; resumeError?: string; historyError?: string };
-const draftKeyOf = (device: string, id: string, thread?: Json) => keyOf(device, thread?.relayDraftId || id);
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
   const [archiveExpanded, setArchiveExpanded] = useState(false);
@@ -37,7 +36,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     renderSessions(next);
   }, []);
   const newThreads = useRef<Record<string, Json>>({});
-  const createdIds = useRef<Record<string, string>>({});
+  // 原生迁移记录的两个索引。历史缓存可以独立淘汰，草稿归属仍然有效。
+  const { current: migrations } = useRef({ threadIdsByDraft: new Map<string, string>(), draftIdsByThread: new Map<string, string>() });
+  const draftKeyFor = useCallback((device: string, id: string) => {
+    const key = keyOf(device, id);
+    const draftId = migrations.draftIdsByThread.get(key);
+    return draftId === undefined ? key : keyOf(device, draftId);
+  }, [migrations]);
   const pendingEnqueues = useRef(new Map<string, { modeOnAccept?: CollaborationMode }>());
   const [composerOptions, setComposerOptions] = useState<Record<string, ComposerOptions>>({});
   const updateComposerOptions = (key: string, options: ComposerOptions) => {
@@ -79,7 +84,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const previousDevice = useRef(device);
   const openEpoch = useRef(0);
   const processEpoch = useRef<Record<string, number>>({});
-  const migrated = useRef(new Set<string>());
   const liveTurns = useRef<Record<string, { status: string; sequence: number }>>({});
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
@@ -203,7 +207,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const open = useCallback(async (id: string, archivedHint?: boolean, options: { preserveHistory?: boolean } = {}) => {
     const target = active.current.device;
     if (!active.current.available) return;
-    id = createdIds.current[keyOf(target, id)] || id;
+    id = migrations.threadIdsByDraft.get(keyOf(target, id)) ?? id;
     flushEvents();
     const key = keyOf(target, id);
     if (archiveMutations.current.has(key)) return;
@@ -298,7 +302,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         return { ...previous, [key]: { ...mergeLive(history, previous[key], touched), interrupted: false, relayArchived: archived } };
       });
       if (result && !archived) {
-        const draftKey = draftKeyOf(target, id, readCache(key));
+        const draftKey = draftKeyFor(target, id);
         const hostMode = result.collaborationMode?.mode as CollaborationMode | undefined;
         const hostTier = result.serviceTier as string | null | undefined;
         setComposerOptions(previous => {
@@ -318,7 +322,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         updateSessions(next => next.set(key, { ready: false, ...(archived ? { historyError: message(error) } : { resumeError: message(error) }) }));
       }
     } finally { if (epoch === openEpoch.current) setOpening(false); }
-  }, [checkpoint, flushEvents, pauseQueue, readCache, setCache, turnsSince, updateCommand, updateSessions]);
+  }, [checkpoint, draftKeyFor, flushEvents, migrations, pauseQueue, readCache, setCache, turnsSince, updateCommand, updateSessions]);
 
   const toggleArchive = useCallback(() => {
     const expanded = !active.current.archiveExpanded;
@@ -527,12 +531,12 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
     for (const [draftKey, created] of Object.entries(snapshot.created)) {
       const target = created.device, id = created.thread.id, key = keyOf(target, id);
-      createdIds.current[draftKey] = id;
-      if (migrated.current.has(draftKey)) {
+      if (migrations.threadIdsByDraft.has(draftKey)) {
         if (created.thread.relayHistoryPending === false) materializeThread(target, id);
         continue;
       }
-      migrated.current.add(draftKey);
+      migrations.threadIdsByDraft.set(draftKey, id);
+      migrations.draftIdsByThread.set(key, created.from);
       const pending = newThreads.current[draftKey];
       const draft = readCache(draftKey);
       const thread = { ...pending, ...created.thread, turns: draft?.turns || [] };
@@ -565,11 +569,15 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (options.collaborationMode && !options.model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
     const source = readCache(key);
     if (!source) return false;
-    const draftKey = draftKeyOf(target, id, source);
+    const draftKey = draftKeyFor(target, id);
     if (pendingEnqueues.current.has(draftKey)) return false;
     const pending = { modeOnAccept: applyModeOnAccept ? options.collaborationMode : undefined };
     pendingEnqueues.current.set(draftKey, pending);
-    const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
+    const thread = {
+      id, cwd: source.cwd, projectId: source.projectId,
+      relayDraft: source.relayDraft, relayDraftId: source.relayDraft ? id : migrations.draftIdsByThread.get(key),
+      relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending,
+    };
     try {
       const accepted = await enqueue(target, thread, { draft, ...options }, draftTransition);
       if (accepted && pending.modeOnAccept) updateComposerOptions(draftKey, { collaborationMode: pending.modeOnAccept });
@@ -600,7 +608,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (generation !== (processEpoch.current[target] || 0)) throw new Error("Codex 进程已退出，请重新读取会话确认命令结果");
       if (method === "thread/fork" && result.thread?.id) {
         const forkKey = keyOf(target, result.thread.id);
-        const inherited = composerOptions[draftKeyOf(target, id, thread)];
+        const inherited = composerOptions[draftKeyFor(target, id)];
         if (inherited) updateComposerOptions(forkKey, { collaborationMode: inherited.collaborationMode, serviceTier: inherited.serviceTier });
         setCache(previous => ({ ...previous, [forkKey]: result.thread }));
         if (active.current.device === target) {
@@ -632,7 +640,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const selectedKey = selected ? keyOf(device, selected) : null;
   const thread = selectedKey ? cache[selectedKey] : undefined;
   const session = selectedKey ? sessions.get(selectedKey) : undefined;
-  const draftKey = draftKeyOf(device, selected || "", thread);
+  const draftKey = draftKeyFor(device, selected || "");
   const choice = composerOptions[draftKey];
   const collaborationMode = choice?.collaborationMode ?? undefined;
 

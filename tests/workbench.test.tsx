@@ -448,10 +448,40 @@ it("restores the first draft snapshot and remaps the selected draft after native
     publishQueue({ revision: 2 });
   });
   expect(result.current.selected).toBe("thread");
-  expect(result.current.thread?.relayDraftId).toBe("draft");
+  expect(result.current.draftKey).toBe(draftKey);
   expect(result.current.permissions?.model).toBe("m");
   expect(result.current.restoredDrafts?.[draftKey]).toEqual(queuedItem.draft);
 });
+it("preserves the draft identity and sending options after the materialized conversation is evicted", async () => {
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.create("/project", "model", "local"); });
+  const from = result.current.selected!;
+  const draftKey = result.current.draftKey;
+  const modelChoice = { model: "preferred-model", effort: "high" };
+  act(() => { result.current.chooseComposerOptions({ modelChoice, collaborationMode: "plan" }); });
+  const thread = { id: "created", relayDraft: false, relayDraftId: from, relayHistoryPending: false, preview: "仅存在于迁移快照中的预览" };
+  act(() => { publishQueue({ revision: 1, created: { [draftKey]: { device: "local", from, thread, response: {} } } }); });
+  expect(result.current.thread?.preview).toBe(thread.preview);
+  expect(result.current.draftKey).toBe(draftKey);
+
+  await act(async () => {
+    const { open } = result.current;
+    for (let i = 0; i < CACHE_MAX_THREADS; i++) await open(`other-${i}`);
+    await open(thread.id);
+  });
+  expect(result.current.thread?.preview).toBeUndefined();
+  expect(result.current.draftKey).toBe(draftKey);
+  expect(result.current.modelChoice).toEqual(modelChoice);
+  expect(result.current.collaborationMode).toBe("plan");
+  await act(async () => { await result.current.open(from); });
+  expect(result.current.selected).toBe(thread.id);
+  expect(result.current.draftKey).toBe(draftKey);
+
+  await act(async () => { expect(await result.current.send(queuedItem.draft, modelChoice)).toBe(true); });
+  expect(ipc.mock.calls.find(([method]) => method === "queue_enqueue")?.[1].thread).toMatchObject({ id: thread.id, relayDraftId: from });
+});
+
 it("keeps selected and queued conversations and forgets metadata as soon as a cache entry is evicted", () => {
   const onEvicted = vi.fn();
   const { result } = renderHook(() => useConversationCache({
