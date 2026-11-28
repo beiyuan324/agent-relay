@@ -15,7 +15,7 @@ pub(super) async fn restore(state: &Desktop, devices: Vec<PairConfig>) -> Result
         if crate::mobile::call("lanStatus", Value::Null)? == true {
             let _ = state.host.start_listener().await;
         } else {
-            state.diagnostic("局域网访问权限未开启，请打开设备详情授权并重新连接".into()).await;
+            state.report_diagnostic("局域网访问权限未开启，请打开设备详情授权并重新连接".into(), None).await;
         }
     }
     for config in devices {

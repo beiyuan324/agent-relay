@@ -61,10 +61,15 @@ impl Desktop {
         Snapshot {addresses:relay::addresses(settings.listen_port),settings,devices:self.host.views().await,diagnostics:self.diagnostics.lock().await.iter().cloned().collect(),listener_error:self.host.listener_error().await,
             capabilities: Capabilities { local_execution: !cfg!(target_os="android"), host_sharing: !cfg!(target_os="android"), background_connection: cfg!(target_os="android") }}
     }
-    async fn diagnostic(&self,message:String) {
-        let mut diagnostics=self.diagnostics.lock().await;
-        if diagnostics.len()>=100{diagnostics.pop_front();}
-        diagnostics.push_back(message);
+    async fn report_diagnostic(&self, message: String, device: Option<String>) {
+        {
+            let mut diagnostics = self.diagnostics.lock().await;
+            if diagnostics.len() >= 100 {
+                diagnostics.pop_front();
+            }
+            diagnostics.push_back(message.clone());
+        }
+        emit("relay:event", AppEvent::Diagnostic { message, device });
     }
 }
 fn error(error:anyhow::Error)->String{error.to_string()}
@@ -100,12 +105,13 @@ async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
                 Ok(AppEvent::Persist)=>{
                     let _guard=event_state.mutation.lock().await;
                     if let Err(error)=event_state.save().await {
-                        let message=error.to_string();event_state.diagnostic(message.clone()).await;
-                        emit("relay:event",AppEvent::Diagnostic{message,device:None});
+                        event_state.report_diagnostic(error.to_string(), None).await;
                     }
                 },
+                Ok(AppEvent::Diagnostic { message, device }) => {
+                    event_state.report_diagnostic(message, device).await;
+                },
                 Ok(event)=>{
-                    if let AppEvent::Diagnostic{message,..}=&event { event_state.diagnostic(message.clone()).await; }
                     if let AppEvent::Device{device}=&event {
                         if device.state=="pending" && !device.approved && device.peer.is_some() && prompted_pairs.insert(device.id.clone()) {
                             #[cfg(not(target_os="android"))]
@@ -117,9 +123,7 @@ async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
                     emit("relay:event",event);
                 },
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_))=>{
-                    let message="事件流需要重新同步，请刷新当前会话".to_string();
-                    event_state.diagnostic(message.clone()).await;
-                    emit("relay:event",AppEvent::Diagnostic{message,device:None});
+                    event_state.report_diagnostic("事件流需要重新同步，请刷新当前会话".into(), None).await;
                 },
                 Err(_)=>break,
             }
@@ -289,6 +293,17 @@ mod tests {
         let host = Host::new(Settings::default());
         Desktop { workbench: relay_core::workbench::Workbench::new(host.clone(), None).unwrap(), host, path, mutation: Mutex::new(()),
             saved: Mutex::new(None), diagnostics: Mutex::new(VecDeque::new()) }
+    }
+
+    #[tokio::test]
+    async fn diagnosis_retains_the_latest_hundred_messages() {
+        let directory = tempfile::tempdir().unwrap();
+        let state = desktop(directory.path().join("settings.json"));
+        for number in 0..103 {
+            state.report_diagnostic(format!("记录 {number}"), None).await;
+        }
+        let snapshot = state.snapshot().await;
+        assert_eq!(snapshot.diagnostics, (3..103).map(|number| format!("记录 {number}")).collect::<Vec<_>>());
     }
 
     #[tokio::test]

@@ -1,10 +1,9 @@
 use anyhow::{anyhow, ensure, Context, Result};
-use relay_core::AppEvent;
 use std::sync::Arc;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    App, AppHandle, Emitter, Manager, Window, WindowEvent,
+    App, AppHandle, Manager, Window, WindowEvent,
 };
 
 use super::Desktop;
@@ -14,12 +13,13 @@ const SHOW_ID: &str = "relay-tray-show";
 const EXIT_ID: &str = "relay-tray-exit";
 
 fn report(app: &AppHandle, message: String) {
-    let app = app.clone();
+    let Some(state) = app.try_state::<Arc<Desktop>>() else {
+        eprintln!("{message}");
+        return;
+    };
+    let state = state.inner().clone();
     tauri::async_runtime::spawn(async move {
-        if let Some(state) = app.try_state::<Arc<Desktop>>() {
-            state.diagnostic(message.clone()).await;
-        }
-        let _ = app.emit("relay:event", AppEvent::Diagnostic { message, device: None });
+        state.report_diagnostic(message, None).await;
     });
 }
 

@@ -49,7 +49,8 @@ flowchart LR
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
 | 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |
 | 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好，原生系统负责窗口、IME、通知及更新安装。 |
-| 设置／中继诊断和更新状态 | Tauri 运行时、内核及各平台 updater | `relay:event`、`relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
+| 运行时诊断 | Tauri 记录最近 100 条诊断，按来源保留设备归属 | `relay:event` 更新前台显示，原生快照用于重连和回前台。启动阶段及开发者日志由系统记录。 |
+| 更新状态 | 各平台 updater | `relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
 
 依赖方向从 UI 编排指向功能模块，从平台装配指向内核，从内核应用功能指向外部协议适配。Worker 不依赖 WebView。项目路径的显示/分组比较、执行端路径识别和访问控制各按其作用域处理。
 

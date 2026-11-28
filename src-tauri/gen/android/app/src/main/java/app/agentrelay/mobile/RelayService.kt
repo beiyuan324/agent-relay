@@ -5,6 +5,7 @@ import android.content.*
 import android.content.pm.ServiceInfo
 import android.net.*
 import android.os.*
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import java.util.concurrent.Executors
@@ -25,7 +26,7 @@ class RelayService : Service() {
         worker.execute {
             val error = RelayNative.boot()
             if (error.isNotEmpty()) {
-                RelayNative.sendEvent("relay:mobileError", org.json.JSONObject().put("message", error).toString())
+                Log.e("RelayService", "无法启动 Relay 后台连接：$error")
                 stopSelf()
             } else RelayNative.active(true)
         }

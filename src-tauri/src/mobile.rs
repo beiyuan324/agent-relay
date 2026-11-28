@@ -79,7 +79,9 @@ pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_networkChanged(_: 
             let _guard = state.mutation.lock().await;
             for device in state.host.views().await {
                 if !matches!(device.state.as_str(),"pending"|"replaced"|"credentialMissing"|"waiting") {
-                    if let Err(error)=state.host.reconnect(&device.id).await { state.diagnostic(error.to_string()).await; }
+                    if let Err(error) = state.host.reconnect(&device.id).await {
+                        state.report_diagnostic(error.to_string(), Some(device.id)).await;
+                    }
                 }
             }
         });
@@ -91,7 +93,9 @@ pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_active(_: JNIEnv, 
         tauri::async_runtime::spawn(async move {
             state.host.set_active(active != 0).await;
             if active == 0 {
-                if let Err(error)=state.workbench.pause_all("后台连接已停止，请同步会话后继续").await { state.diagnostic(error.to_string()).await; }
+                if let Err(error) = state.workbench.pause_all("后台连接已停止，请同步会话后继续").await {
+                    state.report_diagnostic(error.to_string(), None).await;
+                }
             }
         });
     }
