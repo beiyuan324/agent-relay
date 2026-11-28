@@ -156,54 +156,85 @@ const Turn = memo(function Turn({ turn, running }: { turn: Json; running: boolea
     {turn.status === "interrupted" && <div className="turn-note">此回合已停止或连接已结束。</div>}
   </section>;
 });
-export function Transcript({ thread, running, older, hasOlder, loading, offline = false, onReference, onImplementPlan }: { thread: Json; running: boolean; older: () => void; hasOlder: boolean; loading: boolean; offline?: boolean; onReference?: (reference: MessageReference) => void; onImplementPlan?: (plan: string) => void }) {
+export function Transcript({ conversationKey, scrollPositions, thread, running, older, hasOlder, loading, offline = false, onReference, onImplementPlan }: {
+  conversationKey: string;
+  scrollPositions: Map<string, number>;
+  thread: Json;
+  running: boolean;
+  older: () => void;
+  hasOlder: boolean;
+  loading: boolean;
+  offline?: boolean;
+  onReference?: (reference: MessageReference) => void;
+  onImplementPlan?: (plan: string) => void;
+}) {
   const bottom = useRef<HTMLDivElement>(null);
-  const follow = useRef(true);
   const scroll = useRef<HTMLDivElement>(null);
-  const positions = useRef(new Map<string, { top: number; following: boolean }>());
+  const displayed = useRef<{ key: string; restoring: boolean } | null>(null);
   const olderAnchor = useRef<{ height: number; top: number } | null>(null);
   const [away, setAway] = useState(false);
+  const rememberPosition = (top?: number) => {
+    if (top === undefined) scrollPositions.delete(conversationKey);
+    else scrollPositions.set(conversationKey, top);
+    setAway(top !== undefined);
+  };
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el) return;
-    if (olderAnchor.current && !loading) {
-      el.scrollTop = olderAnchor.current.top + el.scrollHeight - olderAnchor.current.height;
+    if (displayed.current?.key !== conversationKey) {
+      displayed.current = { key: conversationKey, restoring: true };
       olderAnchor.current = null;
-    } else if (follow.current) bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
-  }, [thread, loading]);
-  useLayoutEffect(() => {
-    const saved = positions.current.get(thread.id);
-    follow.current = saved?.following ?? true;
-    setAway(!follow.current);
-    if (saved && !saved.following && scroll.current) scroll.current.scrollTop = saved.top;
-    else bottom.current?.scrollIntoView({ block: "end" });
-  }, [thread.id]);
+    }
+    if (displayed.current.restoring) {
+      const top = scrollPositions.get(conversationKey);
+      setAway(top !== undefined);
+      if (top !== undefined && loading && top > el.scrollHeight - el.clientHeight) return;
+      displayed.current.restoring = false;
+      if (top !== undefined) {
+        el.scrollTop = top;
+        return;
+      }
+    }
+    const anchor = olderAnchor.current;
+    if (anchor) {
+      if (loading) return;
+      olderAnchor.current = null;
+      el.scrollTop = anchor.top + el.scrollHeight - anchor.height;
+      scrollPositions.set(conversationKey, el.scrollTop);
+    } else if (!scrollPositions.has(conversationKey)) {
+      bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
+    }
+  }, [conversationKey, scrollPositions, thread, loading]);
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(() => {
-      if (follow.current && !olderAnchor.current) bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
+      if (!scrollPositions.has(conversationKey)) bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
     });
     observer.observe(el);
     return () => observer.disconnect();
-  }, []);
-  const latest = () => { follow.current = true; setAway(false); bottom.current?.scrollIntoView({ block: "end", behavior: "auto" }); };
-  return <ReferenceContext.Provider value={onReference}><PlanContext.Provider value={onImplementPlan}><div className="transcript-wrapper"><div className="transcript" ref={scroll} onScroll={() => {
-    const el = scroll.current;
-    if (el) {
-      follow.current = el.scrollHeight - el.clientHeight - el.scrollTop < 100;
-      positions.current.set(thread.id, { top: el.scrollTop, following: follow.current });
-      setAway(!follow.current);
-    }
+  }, [conversationKey, scrollPositions]);
+  const latest = () => {
+    if (displayed.current) displayed.current.restoring = false;
+    olderAnchor.current = null;
+    rememberPosition();
+    bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
+  };
+  return <ReferenceContext.Provider value={onReference}><PlanContext.Provider value={onImplementPlan}><div className="transcript-wrapper"><div className="transcript" ref={scroll} onScroll={event => {
+    if (displayed.current?.restoring) return;
+    const { scrollHeight, clientHeight, scrollTop } = event.currentTarget;
+    rememberPosition(scrollHeight - clientHeight - scrollTop < 100 ? undefined : scrollTop);
   }}>
     <div className="transcript-inner">
       {hasOlder && <button className="load-older" disabled={offline || loading} title={offline ? "连接恢复后可加载更早的回合" : undefined} onClick={() => {
-        follow.current = false;
         const el = scroll.current;
-        if (el) olderAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+        if (el) {
+          olderAnchor.current = { height: el.scrollHeight, top: el.scrollTop };
+          rememberPosition(el.scrollTop);
+        }
         older();
       }}>{loading ? "正在读取…" : "加载更早的回合"}</button>}
-      {(thread.turns || []).map((turn: Json) => <Turn key={`${thread.id}:${turn.id}`} turn={turn} running={running && turn.status === "inProgress"} />)}
+      {(thread.turns || []).map((turn: Json) => <Turn key={`${conversationKey}:${turn.id}`} turn={turn} running={running && turn.status === "inProgress"} />)}
       {running && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress") && <div className="working-indicator"><span className="pulse-dot" />Codex 正在处理</div>}
       {thread.interrupted && <div className="inline-error"><AlertCircle size={15} />进程连接已结束，请刷新会话确认最终状态。</div>}
       <div ref={bottom} />
