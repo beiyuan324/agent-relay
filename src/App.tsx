@@ -47,7 +47,7 @@ export default function App() {
   const [deviceId, setDeviceId] = useState(() => android ? localStorage.getItem("relay.mobile.device") || "" : "local");
   const mobile = useMediaQuery(COMPACT_LAYOUT_QUERY);
   const [mobilePage, setMobilePage] = useState<"list" | "conversation">(() => android && localStorage.getItem("relay.mobile.page") === "conversation" ? "conversation" : "list");
-  const [approvalSheet, setApprovalSheet] = useState(false);
+  const [approvalSheetKey, setApprovalSheetKey] = useState<string | null>(null);
   const [composerOptions, setComposerOptions] = useState(false);
   const [pendingTarget, setPendingTarget] = useState<AndroidLaunchTarget | null>(null);
   const [notificationRequest, setNotificationRequest] = useState<AndroidLaunchTarget | null>(null);
@@ -82,7 +82,7 @@ export default function App() {
   const workspaceWidth = useElementWidth(workspace);
   const inspectorDrawer = inspector && workspaceWidth < 960;
   const details = snapshot?.devices.find(device => device.id === detailId);
-  const modalOpen = dialog !== null || commandDialog !== null || !!details || reference !== null || approvalSheet || composerOptions;
+
   const modifier = /mac|iphone|ipad/i.test(snapshot?.settings.identity.platform || navigator.platform) ? "⌘" : "Ctrl";
   const toggleSidebar = () => {
     if (narrow) {
@@ -90,15 +90,7 @@ export default function App() {
       setSidebarOverlay(previous => !previous);
     } else setSidebar(previous => !previous);
   };
-  useFocusScope(devicePanel, sidebarOverlay && !modalOpen, () => setSidebarOverlay(false));
-  useFocusScope(inspectorPanel, inspectorDrawer && !modalOpen && !sidebarOverlay, () => setInspector(false));
-  useEffect(() => { if (!narrow) setSidebarOverlay(false); }, [narrow]);
-  useEffect(() => {
-    if (modalOpen) {
-      setSidebarOverlay(false);
-      if (inspectorDrawer) setInspector(false);
-    }
-  }, [modalOpen, inspectorDrawer]);
+
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
   const [sharingBusy, setSharingBusy] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
@@ -115,6 +107,19 @@ export default function App() {
   const deviceName = local ? snapshot?.settings.identity.name || "这台电脑" : device?.peer?.name || "另一台电脑";
   const availableDevices = useMemo(() => new Set<string>(native && snapshot ? [...(snapshot.capabilities.localExecution ? ["local"] : []), ...snapshot.devices.filter(device => device.state === "connected" && device.peerSharing).map(device => device.id)] : []), [snapshot]);
   const workbench = useWorkbench(deviceId, available, setError, availableDevices);
+  const approvalForThread = workbench.requests.filter(request => isThreadApproval(request, workbench.selected));
+  const approvalScope = deviceKey(deviceId, workbench.selected ?? "");
+  const approvalSheet = approvalSheetKey === approvalScope && approvalForThread.length > 0;
+  const modalOpen = dialog !== null || commandDialog !== null || !!details || reference !== null || approvalSheet || composerOptions;
+  useFocusScope(devicePanel, sidebarOverlay && !modalOpen, () => setSidebarOverlay(false));
+  useFocusScope(inspectorPanel, inspectorDrawer && !modalOpen && !sidebarOverlay, () => setInspector(false));
+  useEffect(() => { if (!narrow) setSidebarOverlay(false); }, [narrow]);
+  useEffect(() => {
+    if (modalOpen) {
+      setSidebarOverlay(false);
+      if (inspectorDrawer) setInspector(false);
+    }
+  }, [modalOpen, inspectorDrawer]);
   const connectionLabel = local ? "本机执行" : !available ? device?.state === "connected" ? "共享已暂停" : "连接已断开" : workbench.opening ? "正在同步会话" : "加密连接";
   const openReference = useCallback((reference: MessageReference) => {
     if (referenceKind(reference.href) === "thread") {
@@ -232,7 +237,7 @@ export default function App() {
     else if (commandDialog) setCommandDialog(null);
     else if (details) setDetailId(null);
     else if (dialog) setDialog(null);
-    else if (approvalSheet) setApprovalSheet(false);
+    else if (approvalSheet) setApprovalSheetKey(null);
     else if (composerOptions) setComposerOptions(false);
     else if (document.querySelector('[role="combobox"][aria-expanded="true"]')) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     else if (sidebarOverlay) setSidebarOverlay(false);
@@ -500,14 +505,15 @@ export default function App() {
       setCreatingProjectKey(null);
     }
   };
-  const approvalForThread = workbench.requests.filter(request => isThreadApproval(request, workbench.selected));
-  useEffect(() => { if (!approvalForThread.length) setApprovalSheet(false); }, [approvalForThread.length]);
+  useEffect(() => {
+    if (approvalSheetKey !== null && !approvalSheet) setApprovalSheetKey(null);
+  }, [approvalSheet, approvalSheetKey]);
   useEffect(() => {
     if (!notificationRequest || notificationRequest.device !== deviceId || notificationRequest.threadId !== workbench.selected || !workbench.ready || workbench.opening) return;
     if (approvalForThread.some(request => String(request.id) === String(notificationRequest.requestId))) {
-      setApprovalSheet(true); setNotificationRequest(null);
+      setApprovalSheetKey(approvalScope); setNotificationRequest(null);
     }
-  }, [notificationRequest, deviceId, workbench.selected, workbench.ready, workbench.opening, approvalForThread]);
+  }, [notificationRequest, deviceId, workbench.selected, workbench.ready, workbench.opening, approvalForThread, approvalScope]);
   const renderProjectGroups = (groups: ProjectGroup[], archived: boolean) => groups.map(group => {
     const { threads } = group;
     const cwd = group.rootPaths[0];
@@ -601,7 +607,7 @@ export default function App() {
         if (threadId) {
           setMobilePage("conversation");
           void workbench.open(threadId);
-        } else setApprovalSheet(true);
+        } else setApprovalSheetKey(approvalScope);
       }}><ShieldCheck size={14} />{workbench.requests.length} 项待处理<ChevronRight size={13} /></button>}
       {workbench.projectsError && <div className="project-sync-error" role="status"><AlertCircle size={14} /><span>{workbench.projectsError}</span></div>}
       <div className="thread-list" aria-busy={workbench.loading || workbench.projectsLoading}>
@@ -647,7 +653,7 @@ export default function App() {
             {workbench.historyError && <div className="session-banner history-warning" role="status"><AlertCircle size={15} /><div><p>{workbench.historyError}</p></div></div>}
             </div>
             <Transcript conversationKey={key} scrollPositions={transcriptPositions.current} thread={workbench.thread} running={available && workbench.ready && !!workbench.activeTurn} older={() => void workbench.older()} hasOlder={!!workbench.olderCursor} loading={workbench.opening} offline={!available} onReference={openReference} onImplementPlan={canCompose && planPreset ? onImplementPlan : undefined} />
-            {workbench.ready && !workbench.opening && !!approvalForThread.length && mobile && <button className="mobile-approval-prompt" onClick={() => setApprovalSheet(true)}><ShieldCheck size={19} /><span>{approvalForThread.length} 项待处理审批</span><ChevronRight size={18} /></button>}
+            {workbench.ready && !workbench.opening && !!approvalForThread.length && mobile && <button className="mobile-approval-prompt" onClick={() => setApprovalSheetKey(approvalScope)}><ShieldCheck size={19} /><span>{approvalForThread.length} 项待处理审批</span><ChevronRight size={18} /></button>}
             {workbench.ready && !workbench.opening && !!approvalForThread.length && !mobile && <div className="approvals-container">{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</div>}
             {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={cwd} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
               <div className="welcome-actions">
@@ -664,7 +670,7 @@ export default function App() {
       </div>
     </main>
     {composerOptions && <Modal title="模型与模式" close={() => setComposerOptions(false)} footer={<button className="primary full" onClick={() => setComposerOptions(false)}>完成</button>}>{composerSelectors}</Modal>}
-    {approvalSheet && <Modal title="待处理审批" subtitle={deviceName} wide close={() => setApprovalSheet(false)}>{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</Modal>}
+    {approvalSheet && <Modal key={approvalScope} title="待处理审批" subtitle={deviceName} wide close={() => setApprovalSheetKey(null)}>{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</Modal>}
     {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
     {pairDialog && <PairDialog key={pairDialog.id} initialUri={pairDialog.initialUri} snapshot={snapshot} close={() => setDialog(current => current === pairDialog ? null : current)} changed={refresh} />}
     {dialog === "settings" && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}

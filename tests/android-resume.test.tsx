@@ -10,6 +10,7 @@ vi.mock("../src/api", () => ({
   call: async (_device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId, name: params.threadId === "first" ? "甲通知会话" : "乙通知会话" } };
     if (method === "relay/projects") return EMPTY_PROJECT_CATALOG;
+    if (method === "relay/pending") return { requests: approvals };
     return { data: [], requests: [] };
   },
 }));
@@ -23,6 +24,7 @@ const snapshot: Snapshot = {
 const first = { device: "peer", threadId: "first" };
 const second = { device: "peer", threadId: "second" };
 let signalResume: () => void;
+let approvals: Json[];
 const snapshotReads = () => ipc.mock.calls.filter(([method]) => method === "snapshot").length;
 
 beforeEach(() => {
@@ -31,6 +33,7 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
+  approvals = [];
   subscribe.mockReset().mockImplementation(async (name: string, callback: () => void) => {
     if (name === "relay:resume") signalResume = callback;
     return () => {};
@@ -80,6 +83,26 @@ it("opens the newest notification when an earlier one is still refreshing the sn
 
   expect(screen.getByText("乙通知会话")).toBeTruthy();
   expect(screen.queryByText("甲通知会话")).toBeNull();
+});
+
+it.each([false, true])("scopes the approval dialog to the notification's thread (open new approval: %s)", async openNewApproval => {
+  approvals = [first, second].map(target => ({
+    id: target.threadId,
+    method: "item/commandExecution/requestApproval",
+    params: { threadId: target.threadId, command: target.threadId },
+  }));
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...first, requestId: "first" } : {});
+  render(<App />);
+  await act(async () => {});
+  const dialog = () => screen.queryByRole("dialog", { name: "待处理审批" });
+  expect(dialog()).not.toBeNull();
+  expect(within(dialog()!).getByText("first", { exact: true })).toBeTruthy();
+
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...second, ...(openNewApproval ? { requestId: "second" } : {}) } : {});
+  await act(async () => { signalResume(); });
+  expect(screen.getByText("乙通知会话")).toBeTruthy();
+  if (openNewApproval) expect(within(dialog()!).getByText("second", { exact: true })).toBeTruthy();
+  else expect(dialog()).toBeNull();
 });
 
 it("loads a newer invitation into the open pairing dialog", async () => {
