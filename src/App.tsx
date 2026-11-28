@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, Archive, ArchiveRestore, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, CircleHelp, FileCode2, Folder, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, X } from "lucide-react";
 import { android, call, command, mobileAction, native, subscribeResume, message, stateLabels, subscribe, title, when, type Device, type Json, type Snapshot } from "./api";
 import { useWorkbench } from "./workbench";
@@ -18,6 +18,7 @@ import { referenceKind, type MessageReference } from "./message-text";
 import { Approval, Inspector, Transcript } from "./Transcript";
 import { copy, DeviceDialog, DiagnosticsDialog, Modal, NewThreadDialog, PairDialog, SettingsDialog } from "./Dialogs";
 import { useElementWidth, useFocusScope, useMediaQuery } from "./ui";
+import { applyTheme } from "./theme";
 
 type Dialog = "pair" | "settings" | "new" | "diagnostics" | "help" | null;
 const collapsedProjectsKey = "relay.collapsedProjects";
@@ -171,15 +172,10 @@ export default function App() {
     setDetailId(pending.id);
   }, [snapshot, details, dialog]);
 
-  useEffect(() => {
-    const theme = snapshot?.settings.theme || "system";
-    document.documentElement.dataset.theme = theme;
-    if (!android) return;
-    const media = window.matchMedia("(prefers-color-scheme: dark)");
-    const update = () => { void mobileAction("theme", { dark: theme === "dark" || (theme === "system" && media.matches) }).catch(error => setError(message(error))); };
-    update(); media.addEventListener("change", update);
-    return () => media.removeEventListener("change", update);
-  }, [snapshot?.settings.theme]);
+  const theme = snapshot?.settings.theme || "system";
+  useLayoutEffect(() => applyTheme(theme, android ? (dark) => {
+    void mobileAction("theme", { dark }).catch(error => setError(message(error)));
+  } : undefined), [theme]);
   useEffect(() => {
     if (snapshot && !device && (!local || !snapshot.capabilities.localExecution)) {
       setDeviceId(snapshot.capabilities.localExecution ? "local" : snapshot.devices.find(device => device.approved)?.id || snapshot.devices[0]?.id || "");
