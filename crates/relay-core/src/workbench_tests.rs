@@ -50,6 +50,46 @@ async fn cannot_remove_a_message_being_submitted() {
     assert!(bench.remove(&key("peer","thread"),"first",None).await.is_err());
     assert_eq!(bench.snapshot().await.queues[&key("peer","thread")].items.len(),1);
 }
+#[tokio::test]
+async fn native_queue_publishes_pauses_for_execution_events() {
+    let cases = [
+        ("relay/codexExited", json!({}), "Codex 已退出，重新接续会话后可继续队列"),
+        ("thread/closed", json!({"threadId":"thread"}), "会话已关闭，重新接续后可继续队列"),
+        ("thread/archived", json!({"threadId":"thread"}), "会话已归档，恢复会话后可继续队列"),
+        ("turn/completed", json!({"threadId":"thread","turn":{"status":"interrupted"}}), "当前回合已停止，队列已暂停"),
+        ("turn/completed", json!({"threadId":"thread","turn":{"status":"failed"}}), "当前回合未正常完成，队列已暂停"),
+    ];
+    for (method, params, reason) in cases {
+        let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+        bench.enqueue("peer".into(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+        bench.enqueue("other".into(), json!({"id":"thread"}), item("other"), None).await.unwrap();
+        let mut events = bench.events.subscribe();
+        bench.observe(AppEvent::Codex { device: "peer".into(), message: json!({"method":method,"params":params}) }).await.unwrap();
+        let snapshot = events.try_recv().unwrap_or_else(|error| panic!("{method}: {error}"));
+        assert_eq!(snapshot.queues[&key("peer", "thread")].paused.as_deref(), Some(reason));
+        assert_eq!(snapshot.queues[&key("other", "thread")].paused, None);
+    }
+}
+
+#[tokio::test]
+async fn queue_aware_commands_apply_policy_before_the_host_call() {
+    let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+    bench.enqueue("peer".into(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+    let params = json!({"threadId":"thread"});
+    let queue_key = key("peer", "thread");
+    for method in ["thread/compact/start", "review/start", "thread/fork"] {
+        let error = bench.call("peer", method, params.clone()).await.unwrap_err();
+        assert_eq!(error.to_string(), "请先处理待发消息后执行此操作");
+        assert_eq!(bench.snapshot().await.queues[&queue_key].paused, None);
+    }
+    let error = bench.call("peer", "thread/archive", params.clone()).await.unwrap_err();
+    assert_eq!(error.to_string(), "请先处理待发消息后执行此操作");
+    assert_eq!(bench.snapshot().await.queues[&queue_key].paused.as_deref(), Some("操作已暂停待发队列"));
+    let error = bench.call("peer", "turn/interrupt", params).await.unwrap_err();
+    assert_eq!(error.to_string(), "设备不存在");
+    assert_eq!(bench.snapshot().await.queues[&queue_key].paused.as_deref(), Some("已停止当前回合，队列已暂停"));
+}
+
 #[derive(Clone,Copy)]
 enum Scenario { Fast, Approval, StaleApproval, Lost }
 struct Fixture { host:Arc<Host>, bench:Arc<Workbench>, turns:Arc<Mutex<Vec<Value>>>, controls:mpsc::Sender<Control>, cancel:CancellationToken }

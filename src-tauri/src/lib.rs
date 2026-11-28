@@ -202,16 +202,7 @@ async fn detect_codex()->Result<Value,String>{
 }
 #[tauri::command]
 async fn codex_call(state:State<'_,Arc<Desktop>>,device:String,method:String,params:Value)->Result<Value,String>{
-    let thread=params["threadId"].as_str();
-    if matches!(method.as_str(),"turn/interrupt"|"thread/archive") {
-        if let Some(thread)=thread { state.workbench.pause(&relay_core::workbench::key(&device,thread),"操作已暂停待发队列".into()).await.map_err(error)?; }
-    }
-    if matches!(method.as_str(),"thread/compact/start"|"review/start"|"thread/fork"|"thread/archive") {
-        if let Some(thread)=thread {
-            if state.workbench.has_queue(&relay_core::workbench::key(&device,thread)).await {return Err("请先处理待发消息后执行此操作".into());}
-        }
-    }
-    state.host.call(&device,&method,params).await.map_err(error)
+    state.workbench.call(&device, &method, params).await.map_err(error)
 }
 async fn ensure_lan_permission()->Result<(),String>{
     #[cfg(target_os="android")] {

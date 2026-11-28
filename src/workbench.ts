@@ -80,28 +80,17 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const archivedListEpoch = useRef(0);
   const openEpoch = useRef(0);
   const processEpoch = useRef<Record<string, number>>({});
-  const sendingRef = useRef(false);
   const [queues, setQueues] = useState<Record<string, MessageQueue>>({});
   const queued = useRef(queues);
-  const inFlight = useRef<{ key: string } | null>(null);
-  const liveTurns = useRef<Record<string, { id: string; status: string; sequence: number }>>({});
+  const liveTurns = useRef<Record<string, { status: string; sequence: number }>>({});
   const connected = useRef<ReadonlySet<string>>(new Set());
   connected.current = availableDevices || new Set(available ? [device] : []);
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
-  const updateQueues = useCallback((update: (previous: Record<string, MessageQueue>) => Record<string, MessageQueue>) => {
-    const next = update(queued.current);
-    if (next === queued.current) return;
-    queued.current = Object.fromEntries(Object.entries(next).filter(([, queue]) => queue.items.length));
-    setQueues(queued.current);
-  }, []);
   const pauseQueue = useCallback((key: string, reason: string) => {
     if (!queued.current[key]?.items.length) return;
     void command("queue_pause", { key, reason }).catch(error => onErrorRef.current(message(error)));
-    updateQueues(previous => !previous[key]?.items.length || previous[key].paused === reason ? previous : {
-      ...previous, [key]: { ...previous[key], paused: reason },
-    });
-  }, [updateQueues]);
+  }, []);
 
   useEffect(() => {
     for (const key of resumed.current) {
@@ -426,7 +415,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const key = keyOf(target, id);
     if (archiveFlags.current[key] === archived) return;
     archiveFlags.current[key] = archived;
-    if (archived) pauseQueue(key, "会话已归档，恢复会话后可继续队列");
     delete newThreads.current[key];
     resumed.current.delete(key);
     setSessions(previous => ({ ...previous, [key]: { ready: false } }));
@@ -443,7 +431,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setSelected(null); setOpening(false); setOlderCursor(null); setPermissions(null);
     }
     setListRevision(previous => previous + 1);
-  }, [pauseQueue]);
+  }, [setCache]);
 
   function materializeThread(target: string, id: string) {
     const key = keyOf(target, id);
@@ -465,9 +453,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       delete approvalUpdates.current[target];
       processEpoch.current[target] = (processEpoch.current[target] || 0) + 1;
       for (const key of Object.keys(commandLocks.current)) if (JSON.parse(key)[0] === target) updateCommand(key);
-      for (const key of Object.keys(queued.current)) {
-        if (JSON.parse(key)[0] === target) pauseQueue(key, "Codex 已退出，重新接续会话后可继续队列");
-      }
       for (const key of Object.keys(liveTurns.current)) if (JSON.parse(key)[0] === target) delete liveTurns.current[key];
       const endedAt = Date.now();
       const discarded = new Set<string>();
@@ -521,15 +506,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
     if (value.method === "thread/status/changed" && p.status?.type === "active" && liveTurns.current[key]?.status !== "inProgress") delete liveTurns.current[key];
     if ((value.method === "turn/started" || value.method === "turn/completed") && (cached.current[key] || queued.current[key])) {
-      liveTurns.current[key] = { id: p.turn?.id || p.turnId, status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
-      if (value.method === "turn/completed" && liveTurns.current[key].status !== "completed") {
-        pauseQueue(key, liveTurns.current[key].status === "interrupted" ? "当前回合已停止，队列已暂停" : "当前回合未正常完成，队列已暂停");
-      }
+      liveTurns.current[key] = { status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
     }
-    if (value.method === "thread/closed") {
-      resumed.current.delete(key);
-      pauseQueue(key, "会话已关闭，重新接续后可继续队列");
-    }
+    if (value.method === "thread/closed") resumed.current.delete(key);
     if (value.method === "turn/started") {
       materializeThread(target, id);
       if (target === active.current.device && !newThreads.current[key] && !listed.current.some(thread => thread.id === id)) setListRevision(previous => previous + 1);
@@ -557,7 +536,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         timer: window.setTimeout(flushEvents, 100),
       };
     }
-  }, [applyArchiveState, flushEvents, materializeThread, pauseQueue, recordApproval, setCache, updateCommand]);
+  }, [applyArchiveState, flushEvents, materializeThread, recordApproval, setCache, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -567,7 +546,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (newThreads.current[key]?.relayHistoryPending === true) return "发送首条消息后可归档";
     if (selected === thread.id && opening) return "正在读取会话";
     if (commandLocks.current[key]) return commandLocks.current[key];
-    if (inFlight.current?.key === key) return "正在发送消息";
+    if (queued.current[key]?.items.some(item => item.status === "sending")) return "正在发送消息";
     if (queued.current[key]?.items.length) return "请先处理此会话的待发消息";
     if (current.status?.type === "active" || (current.turns || []).some((turn: Json) => turn.status === "inProgress")) return "请等待当前任务结束后归档";
     if ((requests[device] || []).some(request => request.params?.threadId === thread.id)) return "请先处理此会话的待办审批";
@@ -598,7 +577,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const create = async (cwd: string, model: string, expectedDevice: string, projectId?: string) => {
     const target = active.current.device;
     if (target !== expectedDevice || !active.current.available) throw new Error("执行电脑已切换或离线，请重新选择设备后新建会话");
-    if (sendingRef.current) throw new Error("正在发送消息，请稍候");
+    if (Object.values(queued.current).some(queue => queue.items.some(item => item.status === "sending"))) {
+      throw new Error("正在发送消息，请稍候");
+    }
     const existing = Object.entries(newThreads.current).find(([key, thread]) =>
       JSON.parse(key)[0] === target && thread.relayHistoryPending === true && thread.cwd === cwd && (thread.projectId || "") === (projectId || ""));
     if (existing) { await open(existing[1].id); return; }
@@ -624,9 +605,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     queueRevision.current = snapshot.revision;
     queued.current = snapshot.queues || {};
     setQueues(queued.current);
-    const flight = Object.entries(queued.current).find(([, queue]) => queue.items.some(item => item.status === "sending"));
-    inFlight.current = flight ? { key: flight[0] } : null;
-    sendingRef.current = !!flight;
     if (!restored.current) {
       restored.current = true; setRestoredDrafts(snapshot.drafts || {});
       const draftThreads: Record<string, Json> = { ...snapshot.draftThreads };
@@ -709,7 +687,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!thread || thread.relayDraft || thread.relayArchived) throw new Error("发送首条消息并接续会话后可执行此命令");
     if (commandLocks.current[key]) throw new Error(commandLocks.current[key]);
     const startsWork = method === "thread/compact/start" || method === "review/start";
-    if ((startsWork || method === "thread/fork") && (queued.current[key]?.items.length || inFlight.current?.key === key || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
+    if ((startsWork || method === "thread/fork") && (queued.current[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
     if (startsWork && (requests[target] || []).some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
     const operation = crypto.randomUUID();
@@ -734,7 +712,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       }
       if ((method === "thread/goal/set" || method === "thread/goal/clear") && goalVersion === (goalVersions.current[key] || 0)) setCache(previous => ({ ...previous, [key]: { ...previous[key], goal: result.goal || null } }));
       if (startsWork && result.turn?.id && (!liveTurns.current[key] || liveTurns.current[key].sequence <= startedSequence)) {
-        liveTurns.current[key] = { id: result.turn.id, status: result.turn.status || "inProgress", sequence: startedSequence };
+        liveTurns.current[key] = { status: result.turn.status || "inProgress", sequence: startedSequence };
         setCache(previous => {
           const thread = previous[key]; if (!thread || (thread.turns || []).some((turn: Json) => turn.id === result.turn.id)) return previous;
           return { ...previous, [key]: { ...thread, turns: [...(thread.turns || []), result.turn] } };
@@ -792,7 +770,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const activeTurn = [...(thread?.turns || [])].reverse().find((turn: Json) => turn.status === "inProgress");
   const stop = async () => {
     if (!selected || !available || !resumed.current.has(keyOf(device, selected)) || !activeTurn?.id) return;
-    pauseQueue(keyOf(device, selected), "已停止当前回合，队列已暂停");
     try { await call(device, "turn/interrupt", { threadId: selected, turnId: activeTurn.id }); }
     catch (error) { onErrorRef.current(message(error)); }
   };
@@ -826,6 +803,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     } catch (error) { if (current()) onErrorRef.current(message(error)); }
     finally { if (current()) setOpening(false); }
   };
+  const selectedQueue = selected ? queues[keyOf(device, selected)] : undefined;
   return {
     threads, selected, thread, models, environment, permissions, requests: requests[device] || [],
     projectCatalog: projectState.device === device ? projectState.value : EMPTY_PROJECT_CATALOG,
@@ -833,9 +811,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     archivedThreads, archivedNextCursor, archivedLoading, archivedError, archiveExpanded, toggleArchive,
     changeArchive, archiveReason,
     isArchiveBusy: (id: string) => !!archiveBusy[keyOf(device, id)],
-    search, setSearch, nextCursor, loading, opening, sending: selected ? !!queues[keyOf(device, selected)]?.items.some(item => item.status === "sending") : false, activeTurn, olderCursor,
-    queue: selected ? queues[keyOf(device, selected)]?.items || [] : [],
-    queuePaused: selected ? queues[keyOf(device, selected)]?.paused : undefined,
+    search, setSearch, nextCursor, loading, opening, sending: selectedQueue?.items.some(item => item.status === "sending") ?? false, activeTurn, olderCursor,
+    queue: selectedQueue?.items || [],
+    queuePaused: selectedQueue?.paused,
     removeQueued, resumeQueue, runCommand, setMode, setServiceTier,
     mode: (thread?.relayMode || "default") as CollaborationMode,
     serviceTier: thread?.relayServiceTier as string | undefined,

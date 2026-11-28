@@ -119,6 +119,23 @@ it("delegates sending to native code and ignores an older queue revision", async
   expect(result.current.queue[0]?.status).toBe("failed");
   expect(result.current.queuePaused).toBe("提交结果未知");
 });
+it("projects native queue pauses without sending a second pause for execution events", async () => {
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  const key = JSON.stringify(["local", "thread"]);
+  const items = [{ id: "queued", draft: { text: "hello", mentions: [] }, model: "", effort: "", status: "queued" }];
+  act(() => { for (const handler of queueListeners) handler({ revision: 1, queues: { [key]: { items } }, created: {} }); });
+  act(() => {
+    result.current.event(event("turn/completed", { threadId: "thread", turn: { id: "turn", status: "failed" } }));
+    result.current.event(event("thread/closed", { threadId: "thread" }));
+    result.current.event(event("relay/codexExited"));
+  });
+  expect(ipc.mock.calls.filter(([method]) => method === "queue_pause")).toEqual([]);
+  expect(result.current.queuePaused).toBeUndefined();
+  act(() => { for (const handler of queueListeners) handler({ revision: 2, queues: { [key]: { items, paused: "原生队列已暂停" } }, created: {} }); });
+  expect(result.current.queuePaused).toBe("原生队列已暂停");
+});
 it("retains the input when native enqueueing fails", async () => {
   const onError = vi.fn();
   const { result } = renderHook(() => useWorkbench("local", true, onError));

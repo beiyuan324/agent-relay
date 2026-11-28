@@ -4,6 +4,7 @@
 
 | 批次 | 迁移与验证 |
 | --- | --- |
-| 01 架构盘点与回归入口 | 已盘点 UI、原生桥接、平台实现、内核、Worker 和工具链，并登记所有权、兼容路径和后续任务。Windows 本地基线为 Vitest 21 项、Rust workspace 22 项、无本机执行功能的 core 14 项；Vite 生产构建与 Wrangler dry-run 通过。普通 PR 与 `main` 的回归工作流已纳入代码。 |
+| 01 架构盘点与回归入口 | 已盘点 UI、原生桥接、平台实现、内核、Worker 和工具链，并登记所有权、兼容路径和后续任务。Windows 本地基线为 Vitest 21 项、Rust workspace 22 项、无本机执行功能的 core 14 项。Vite 生产构建与 Wrangler dry-run 通过。普通 PR 与 `main` 的回归工作流已纳入代码。 |
+| 02 队列权威 | 修复进程退出时未发布暂停快照，迁移暂停决策和中断／归档保护，删除 WebView 的重复写入和派生发送状态。改动前的针对性检查确认了两端问题。改动后 Vitest 22 项、Rust workspace 24 项、无本机执行功能的 core 16 项及 Vite 生产构建通过。 |
 
 现有输出包含 Vite 体积提示、Rust `aes_gcm` 依赖中的三处弃用警告和 Windows 链接器提示。Windows 本地检查与 GitHub Actions、签名安装包、实机交互分别记录。

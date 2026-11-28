@@ -244,6 +244,22 @@ impl Workbench {
         Ok(())
     }
     pub async fn has_queue(&self, queue_key: &str) -> bool { self.state.lock().await.snapshot.queues.contains_key(queue_key) }
+    pub async fn call(&self, device: &str, method: &str, params: Value) -> Result<Value> {
+        if let Some(thread) = params["threadId"].as_str() {
+            match method {
+                "turn/interrupt" => self.pause(&key(device, thread), "已停止当前回合，队列已暂停".into()).await?,
+                "thread/archive" | "thread/compact/start" | "review/start" | "thread/fork" => {
+                    let queue_key = key(device, thread);
+                    if method == "thread/archive" {
+                        self.pause(&queue_key, "操作已暂停待发队列".into()).await?;
+                    }
+                    ensure!(!self.has_queue(&queue_key).await, "请先处理待发消息后执行此操作");
+                }
+                _ => {}
+            }
+        }
+        self.host.call(device, method, params).await
+    }
     pub async fn pause_all(&self, reason: &str) -> Result<()> {
         let mut state = self.state.lock().await;
         for queue in state.snapshot.queues.values_mut() { queue.paused = Some(reason.into()); }
@@ -265,9 +281,9 @@ impl Workbench {
         match event {
             AppEvent::Device { device } => {
                 if device.state != "connected" || !device.peer_sharing {
-                    for (queue_key, queue) in &mut state.snapshot.queues {
-                        if queue.device == device.id { queue.paused = Some("连接已中断或共享已暂停，请同步会话后继续".into()); changed = true; }
-                        let _ = queue_key;
+                    for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device.id) {
+                        queue.paused = Some("连接已中断或共享已暂停，请同步会话后继续".into());
+                        changed = true;
                     }
                     for (queue_key, session) in &mut state.sessions {
                         if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device.id) { session.synced = false; session.running = false; session.blocked = false; session.epoch += 1; }
@@ -282,42 +298,53 @@ impl Workbench {
                     state.approval_updates.insert((device.clone(),id.as_str().map(str::to_owned).unwrap_or_else(||id.to_string())),(sequence,Some(message.clone())));
                     return Ok(());
                 }
-                if matches!(method,"relay/approvalResolved"|"serverRequest/resolved") {
-                    state.approval_sequence+=1;
-                    let sequence=state.approval_sequence;
-                    let id=message["params"].get("id").or_else(||message["params"].get("requestId")).and_then(Value::as_str).unwrap_or("").to_owned();
-                    state.approval_updates.insert((device.clone(),id),(sequence,None));
+                let params = &message["params"];
+                match method {
+                    "relay/approvalResolved" | "serverRequest/resolved" => {
+                        state.approval_sequence += 1;
+                        let sequence = state.approval_sequence;
+                        let id = params.get("id").or_else(|| params.get("requestId")).and_then(Value::as_str).unwrap_or("").to_owned();
+                        state.approval_updates.insert((device.clone(), id), (sequence, None));
+                        for (queue_key, session) in &mut state.sessions {
+                            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.blocked = false; }
+                        }
+                    }
+                    "relay/codexExited" => {
+                        for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device) {
+                            queue.paused = Some("Codex 已退出，重新接续会话后可继续队列".into());
+                            changed = true;
+                        }
+                        for (queue_key, session) in &mut state.sessions {
+                            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.epoch += 1; session.synced = false; }
+                        }
+                    }
+                    "turn/started" | "turn/completed" | "thread/status/changed" | "thread/closed" | "thread/archived" => {
+                        let Some(thread) = params["threadId"].as_str().or_else(|| params["thread"]["id"].as_str()) else { return Ok(()); };
+                        let queue_key = key(&device, thread);
+                        let session = state.sessions.entry(queue_key.clone()).or_default();
+                        let reason = match method {
+                            "turn/started" | "turn/completed" | "thread/status/changed" => {
+                                session.sequence += 1;
+                                session.running = method == "turn/started" || (method == "thread/status/changed" && params["status"]["type"] == "active");
+                                match (method, params["turn"]["status"].as_str()) {
+                                    ("turn/completed", Some("interrupted")) => Some("当前回合已停止，队列已暂停"),
+                                    ("turn/completed", Some(status)) if status != "completed" => Some("当前回合未正常完成，队列已暂停"),
+                                    _ => None,
+                                }
+                            }
+                            _ => {
+                                session.synced = false;
+                                session.epoch += 1;
+                                Some(if method == "thread/closed" { "会话已关闭，重新接续后可继续队列" } else { "会话已归档，恢复会话后可继续队列" })
+                            }
+                        };
+                        if let (Some(reason), Some(queue)) = (reason, state.snapshot.queues.get_mut(&queue_key)) {
+                            queue.paused = Some(reason.into());
+                            changed = true;
+                        }
+                    }
+                    _ => return Ok(()),
                 }
-                if matches!(method, "relay/approvalResolved" | "serverRequest/resolved") {
-                    for (queue_key, session) in &mut state.sessions {
-                        if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.blocked = false; }
-                    }
-                }
-                if !matches!(method, "relay/codexExited" | "turn/started" | "turn/completed" | "thread/status/changed" | "relay/approvalResolved" | "serverRequest/resolved" | "thread/closed" | "thread/archived") { return Ok(()); }
-                if method == "relay/codexExited" {
-                    for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device) {
-                        queue.paused = Some("Codex 已退出，请重新接续会话后继续".into()); changed = true;
-                    }
-                    for (queue_key, session) in &mut state.sessions {
-                        if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.epoch += 1; session.synced = false; }
-                    }
-                }
-                if let Some(thread) = message["params"]["threadId"].as_str().or_else(|| message["params"]["thread"]["id"].as_str()) {
-                    let queue_key = key(&device, thread);
-                    let session = state.sessions.entry(queue_key.clone()).or_default();
-                    match method {
-                        "turn/started" => { session.running = true; session.sequence += 1; },
-                        "turn/completed" => { session.running = false; session.sequence += 1; },
-                        "thread/status/changed" => { session.running = message["params"]["status"]["type"] == "active"; session.sequence += 1; },
-                        "thread/closed" | "thread/archived" => { session.synced = false; session.epoch += 1; },
-                        _ => {},
-                    }
-                    let failure = method == "turn/completed" && message["params"]["turn"]["status"].as_str().is_some_and(|status| status != "completed");
-                    if failure || method == "thread/closed" || method == "thread/archived" {
-                        if let Some(queue) = state.snapshot.queues.get_mut(&queue_key) { queue.paused = Some("回合已停止、失败或会话已关闭，请查看会话后继续".into()); changed = true; }
-                    }
-                }
-                if !matches!(method, "turn/started" | "turn/completed" | "thread/status/changed" | "relay/approvalResolved" | "serverRequest/resolved" | "thread/closed" | "thread/archived") { return Ok(()); }
             },
             _ => return Ok(()),
         }
