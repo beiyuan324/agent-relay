@@ -238,7 +238,7 @@ async fn queue_aware_commands_apply_policy_before_the_host_call() {
 }
 
 #[derive(Clone,Copy)]
-enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, ClosedAfterMigration, Lost }
+enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, ClosedAfterMigration, Lost, TerminalReply(&'static str) }
 struct Fixture {
     host: Arc<Host>,
     bench: Arc<Workbench>,
@@ -308,7 +308,14 @@ async fn fixture(scenario:Scenario)->Fixture {
                 "turn/start"=>{
                     recorded.lock().await.push(params.clone());
                     if matches!(scenario,Scenario::Lost){server_cancel.cancel();break;}
-                    let turn_id=format!("turn-{}",recorded.lock().await.len());
+                    let count = recorded.lock().await.len();
+                    let turn_id = format!("turn-{count}");
+                    if let (1, Scenario::TerminalReply(status)) = (count, scenario) {
+                        remote::send(&transport.outgoing, &mut send, &Control::Response {
+                            id, result: Some(json!({"turn":{"id":turn_id,"status":status,"items":[]}})), error: None,
+                        }).await.unwrap();
+                        continue;
+                    }
                     if matches!(scenario, Scenario::ClosedAfterMigration) {
                         remote::send(&transport.outgoing, &mut send, &Control::Event { message: json!({
                             "method": "thread/closed", "params": {"threadId": params["threadId"]}
@@ -341,6 +348,34 @@ async fn native_queue_drains_without_a_webview_when_completion_precedes_response
     assert_eq!(f.turns.lock().await[0]["effort"],"high");
     f.cancel.cancel();f.host.shutdown().await;
 }
+#[tokio::test]
+async fn native_queue_pauses_on_terminal_reply_without_waiting_for_completion_event() {
+    for (status, reason) in [
+        ("failed", "当前回合未正常完成，队列已暂停"),
+        ("interrupted", "当前回合已停止，队列已暂停"),
+    ] {
+        let f = fixture(Scenario::TerminalReply(status)).await;
+        let queue_key = key("peer", "thread");
+        for id in ["first", "second"] {
+            f.bench.enqueue("peer".into(), json!({"id":"thread"}), item(id), None).await.unwrap();
+        }
+        until(async || f.bench.snapshot().await.queues[&queue_key].items[0].id == "second").await;
+        {
+            let state = f.bench.state.lock().await;
+            let queue = &state.snapshot.queues[&queue_key];
+            assert_eq!(queue.paused.as_deref(), Some(reason));
+            assert_eq!(queue.items[0].status, "queued");
+            assert!(!state.session("peer", "thread").unwrap().running);
+        }
+        assert_eq!(f.turns.lock().await.len(), 1);
+        f.bench.resume(&queue_key, None).await.unwrap();
+        until(async || f.bench.snapshot().await.queues.is_empty()).await;
+        assert_eq!(f.turns.lock().await.len(), 2);
+        f.cancel.cancel();
+        f.host.shutdown().await;
+    }
+}
+
 #[tokio::test]
 async fn does_not_retain_approval_events_without_a_pending_read() {
     let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();

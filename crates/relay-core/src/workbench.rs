@@ -7,6 +7,14 @@ use tokio::sync::{broadcast, watch, Mutex, Notify};
 
 pub fn key(device: &str, thread: &str) -> String { json!([device, thread]).to_string() }
 
+fn completed_turn_pause(status: &str) -> Option<&'static str> {
+    match status {
+        "completed" => None,
+        "interrupted" => Some("当前回合已停止，队列已暂停"),
+        _ => Some("当前回合未正常完成，队列已暂停"),
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueuedMessage {
@@ -399,11 +407,9 @@ impl Workbench {
                             "turn/started" | "turn/completed" | "thread/status/changed" => {
                                 session.sequence += 1;
                                 session.running = method == "turn/started" || (method == "thread/status/changed" && params["status"]["type"] == "active");
-                                match (method, params["turn"]["status"].as_str()) {
-                                    ("turn/completed", Some("interrupted")) => Some("当前回合已停止，队列已暂停"),
-                                    ("turn/completed", Some(status)) if status != "completed" => Some("当前回合未正常完成，队列已暂停"),
-                                    _ => None,
-                                }
+                                if method == "turn/completed" {
+                                    params["turn"]["status"].as_str().and_then(completed_turn_pause)
+                                } else { None }
                             }
                             _ => {
                                 session.synced = false;
@@ -521,7 +527,8 @@ impl Workbench {
         let mut state = self.state.lock().await;
         let session = state.session_mut(&queue.device, &queue.thread_id);
         ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
-        if session.sequence == sequence { session.running = response["turn"]["status"] != "completed"; }
+        let terminal = response["turn"]["status"].as_str().filter(|status| matches!(*status, "completed" | "failed" | "interrupted"));
+        if session.sequence == sequence { session.running = terminal.is_none(); }
         if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
             if let Some(created) = state.snapshot.created.get_mut(&key(&queue.device, draft_id)) {
                 created["thread"]["relayHistoryPending"] = json!(false);
@@ -530,6 +537,9 @@ impl Workbench {
         if let Some(current) = state.snapshot.queues.get_mut(&queue_key) {
             current.thread["relayHistoryPending"] = json!(false);
             current.items.retain(|row| row.id != item.id);
+            if let Some(reason) = terminal.and_then(completed_turn_pause) {
+                current.paused.get_or_insert_with(|| reason.into());
+            }
         }
         // 已确认的消息从内存移除。保存失败作为诊断发布。
         if let Err(error) = self.publish(&mut state) { self.report(error); }
