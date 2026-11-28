@@ -1,3 +1,4 @@
+use crate::pending::PendingRequests;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
@@ -5,7 +6,6 @@ use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, s
 use tokio_util::sync::CancellationToken;
 pub use crate::discovery::discover;
 
-type Pending = StdMutex<HashMap<String, oneshot::Sender<Result<Value, String>>>>;
 pub struct Codex {
     installation: Mutex<Installation>,
     client: Mutex<Option<Arc<Client>>>,
@@ -13,14 +13,10 @@ pub struct Codex {
 }
 struct Installation { configured: String, executable: Option<PathBuf> }
 struct WriteJob { data: Vec<u8>, done: oneshot::Sender<Result<(), String>> }
-struct PendingRequest<'a> { pending: &'a Pending, id: String }
-impl Drop for PendingRequest<'_> {
-    fn drop(&mut self) { lock(self.pending).remove(&self.id); }
-}
 struct Approval { rpc_id: Value, message: Value }
 struct Client {
     writer: mpsc::Sender<WriteJob>,
-    pending: Pending,
+    pending: PendingRequests,
     approvals: StdMutex<HashMap<String, Approval>>,
     active: StdMutex<HashMap<String, String>>,
     unmaterialized: StdMutex<HashMap<String, Value>>,
@@ -73,7 +69,7 @@ impl Codex {
     pub async fn has_pending_work(&self) -> bool {
         let slot = self.client.lock().await;
         slot.as_ref().is_some_and(|client| !client.ended.is_cancelled()
-            && (!lock(&client.active).is_empty() || !lock(&client.approvals).is_empty() || !lock(&client.pending).is_empty()))
+            && (!lock(&client.active).is_empty() || !lock(&client.approvals).is_empty() || !client.pending.is_empty()))
     }
     async fn executable(&self) -> Result<PathBuf> {
         let mut installation = self.installation.lock().await;
@@ -107,7 +103,7 @@ impl Codex {
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("无法连接 Codex stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("无法连接 Codex stdout"))?;
         let (writer, writes) = mpsc::channel::<WriteJob>(128);
-        let client = Arc::new(Client { writer,pending:StdMutex::new(HashMap::new()),approvals:StdMutex::new(HashMap::new()),active:StdMutex::new(HashMap::new()),unmaterialized:StdMutex::new(HashMap::new()),archived:StdMutex::new(HashSet::new()),resume_lock:Mutex::new(()),start_locks:StdMutex::new(HashMap::new()),ended:CancellationToken::new(),process_exited:CancellationToken::new() });
+        let client = Arc::new(Client { writer,pending:PendingRequests::default(),approvals:StdMutex::new(HashMap::new()),active:StdMutex::new(HashMap::new()),unmaterialized:StdMutex::new(HashMap::new()),archived:StdMutex::new(HashSet::new()),resume_lock:Mutex::new(()),start_locks:StdMutex::new(HashMap::new()),ended:CancellationToken::new(),process_exited:CancellationToken::new() });
         // Initialization cancellation must terminate the process before it is published.
         let startup = client.ended.clone().drop_guard();
         let writer_stop = client.ended.clone();
@@ -167,21 +163,20 @@ impl Codex {
                         }
                         let _ = events.send(msg);
                     } else if let Some(id) = msg["id"].as_str() {
-                        if let Some(tx) = lock(&reader_client.pending).remove(id) {
-                            let value = if let Some(error) = msg.get("error") {
+                        reader_client.pending.resolve(id, || {
+                            if let Some(error) = msg.get("error") {
                                 let mut detail = error["message"].as_str().unwrap_or("Codex 请求失败").to_owned();
                                 if let Some(code) = error.get("code") { detail.push_str(&format!("（错误码：{code}）")); }
                                 if let Some(data) = error.get("data").filter(|data| !data.is_null()) { detail.push_str(&format!("；详情：{data}")); }
                                 Err(detail)
-                            } else { Ok(msg["result"].clone()) };
-                            let _ = tx.send(value);
-                        }
+                            } else { Ok(msg["result"].clone()) }
+                        });
                     }
                 }
                 Ok(())
             }.await;
             reader_client.ended.cancel();
-            for (_, tx) in lock(&reader_client.pending).drain() { let _ = tx.send(Err("Codex 进程连接已结束，提交结果可能未知，请重新读取会话".into())); }
+            reader_client.pending.fail_all("Codex 进程连接已结束，提交结果可能未知，请重新读取会话");
             lock(&reader_client.approvals).clear();
             lock(&reader_client.active).clear();
             lock(&reader_client.unmaterialized).clear();
@@ -479,12 +474,9 @@ impl Client {
         result.await.map_err(|_|anyhow!("Codex 写入通道已关闭"))?.map_err(|error|anyhow!(error))
     }
     async fn request(&self, method: &str, params: Value) -> Result<Value> {
-        let id = uuid::Uuid::new_v4().to_string();
-        let (tx, rx) = oneshot::channel();
-        lock(&self.pending).insert(id.clone(),tx);
-        let _pending = PendingRequest { pending: &self.pending, id: id.clone() };
-        self.write(json!({"id":id,"method":method,"params":params})).await?;
-        let result = tokio::time::timeout(Duration::from_secs(90),rx).await;
+        let pending = self.pending.register();
+        self.write(json!({"id":pending.id(),"method":method,"params":params})).await?;
+        let result = tokio::time::timeout(Duration::from_secs(90), pending.response()).await;
         match result {
             Ok(Ok(result)) => result.map_err(|e|anyhow!(e)),
             Ok(Err(_)) => bail!("Codex 连接已断开；请刷新会话确认提交结果"),
@@ -525,7 +517,7 @@ mod tests {
 
     fn client(writer: mpsc::Sender<WriteJob>) -> Arc<Client> {
         Arc::new(Client {
-            writer, pending: StdMutex::new(HashMap::new()), approvals: StdMutex::new(HashMap::new()),
+            writer, pending: PendingRequests::default(), approvals: StdMutex::new(HashMap::new()),
             active: StdMutex::new(HashMap::new()), unmaterialized: StdMutex::new(HashMap::new()),
             archived: StdMutex::new(HashSet::new()), resume_lock: Mutex::new(()),
             start_locks: StdMutex::new(HashMap::new()), ended: CancellationToken::new(), process_exited: CancellationToken::new(),
@@ -539,10 +531,10 @@ mod tests {
         let request_client = client.clone();
         let task = tokio::spawn(async move { request_client.request("thread/read", json!({})).await });
         let _job = writes.recv().await.unwrap();
-        assert_eq!(lock(&client.pending).len(), 1);
+        assert!(!client.pending.is_empty());
         task.abort();
         let _ = task.await;
-        assert!(lock(&client.pending).is_empty());
+        assert!(client.pending.is_empty());
     }
 
     #[tokio::test]

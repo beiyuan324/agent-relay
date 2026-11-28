@@ -8,6 +8,7 @@ pub mod discovery;
 pub mod host;
 pub mod model;
 pub mod net;
+mod pending;
 #[cfg(feature = "local-executor")]
 pub mod projects;
 #[cfg(feature = "local-executor")]

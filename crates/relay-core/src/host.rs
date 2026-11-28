@@ -1,17 +1,17 @@
 #[cfg(feature = "local-executor")]
 use crate::codex::Codex;
-use crate::{crypto, model::*, net::{self, Transport, Wire}, remote, tunnel};
+use crate::{crypto, model::*, net::{self, Transport, Wire}, pending::PendingRequests, remote, tunnel};
 use anyhow::{anyhow, bail, ensure, Result};
 use serde_json::Value;
 use std::{collections::HashMap, sync::{Arc, Mutex as StdMutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant}};
-use tokio::{net::TcpListener, sync::{broadcast, mpsc, oneshot, Mutex, RwLock, Semaphore}};
+use tokio::{net::TcpListener, sync::{broadcast, mpsc, Mutex, RwLock, Semaphore}};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 struct Connection {
     outgoing: mpsc::Sender<Control>,
-    pending: StdMutex<HashMap<String,oneshot::Sender<Result<Value,String>>>>,
+    pending: PendingRequests,
     ready: AtomicBool,
     cancel: CancellationToken,
     requests: Arc<Semaphore>,
@@ -209,7 +209,7 @@ impl Host {
             let cfg=peer.config.read().await.clone();
             let id=cfg.id.clone();
             let (outgoing,mut outbound)=mpsc::channel::<Control>(128);
-            let connection=Arc::new(Connection{outgoing,pending:StdMutex::new(HashMap::new()),ready:AtomicBool::new(false),cancel:peer.cancel.child_token(),requests:Arc::new(Semaphore::new(16))});
+            let connection=Arc::new(Connection{outgoing,pending:PendingRequests::default(),ready:AtomicBool::new(false),cancel:peer.cancel.child_token(),requests:Arc::new(Semaphore::new(16))});
             *peer.connection.write().await=Some(connection.clone());
             let settings=self.settings.read().await;
             let hello=Control::Hello{version:CONTROL_VERSION,identity:settings.identity.clone(),approved:cfg.approved,sharing:settings.sharing};
@@ -288,7 +288,7 @@ impl Host {
                             Control::Sharing{enabled}=>{
                                 ensure!(hello_received,"缺少设备身份");peer.view.write().await.peer_sharing=enabled;self.publish(&peer).await;
                                 if !enabled {
-                                    for(_,tx)in connection.pending.lock().unwrap_or_else(|e|e.into_inner()).drain(){let _=tx.send(Err("对方已暂停共享；请重新读取会话确认提交状态".into()));}
+                                    connection.pending.fail_all("对方已暂停共享；请重新读取会话确认提交状态");
                                 }
                             }
                             Control::Request{id:request_id,method,params}=>{
@@ -315,7 +315,10 @@ impl Host {
                             }
                             Control::Response{id:request_id,result,error}=>{
                                 ensure!(connection.ready.load(Ordering::Acquire),"设备尚未获得双方确认");
-                                if let Some(tx)=connection.pending.lock().unwrap_or_else(|e|e.into_inner()).remove(&request_id){let _=tx.send(match error{Some(error)=>Err(error),None=>Ok(result.unwrap_or(Value::Null))});}
+                                connection.pending.resolve(&request_id, || match error {
+                                    Some(error) => Err(error),
+                                    None => Ok(result.unwrap_or(Value::Null)),
+                                });
                             }
                             Control::Event{message}=>{
                                 ensure!(connection.ready.load(Ordering::Acquire) && peer.view.read().await.peer_sharing,"设备未共享");
@@ -332,7 +335,7 @@ impl Host {
         }.await;
         if let Some(connection)=peer.connection.write().await.take(){
             connection.ready.store(false,Ordering::Release);connection.cancel.cancel();
-            for(_,tx)in connection.pending.lock().unwrap_or_else(|e|e.into_inner()).drain(){let _=tx.send(Err("设备已断开；不会自动重发，请刷新会话确认提交状态".into()));}
+            connection.pending.fail_all("设备已断开；不会自动重发，请刷新会话确认提交状态");
         }
         let mut view=peer.view.write().await;view.peer_approved=false;view.peer_sharing=false;drop(view);
         let error=result.err().map(|error|error.to_string());
@@ -352,18 +355,14 @@ impl Host {
         let connection=peer.connection.read().await.clone().ok_or_else(||anyhow!("设备未连接"))?;
         ensure!(connection.ready.load(Ordering::Acquire),"需要双方确认配对");
         ensure!(peer.view.read().await.peer_sharing,"对方已暂停共享");
-        let id=uuid::Uuid::new_v4().to_string();let(tx,rx)=oneshot::channel();
-        {
-            let mut pending=connection.pending.lock().unwrap_or_else(|e|e.into_inner());
-            ensure!(pending.len()<128,"等待中的设备请求过多");pending.insert(id.clone(),tx);
+        let pending = connection.pending.register_bounded(128).ok_or_else(|| anyhow!("等待中的设备请求过多"))?;
+        let frame = Control::Request { id: pending.id().into(), method: method.into(), params };
+        ensure!(matches!(tokio::time::timeout(Duration::from_secs(10), connection.outgoing.send(frame)).await,
+            Ok(Ok(()))), "设备请求未能发送");
+        match tokio::time::timeout(Duration::from_secs(100), pending.response()).await {
+            Ok(Ok(value)) => value.map_err(|error| anyhow!(error)),
+            _ => bail!("设备请求超时或中断；不会自动重发，请刷新会话确认提交结果"),
         }
-        let frame=Control::Request{id:id.clone(),method:method.into(),params};
-        if !matches!(tokio::time::timeout(Duration::from_secs(10),connection.outgoing.send(frame)).await,Ok(Ok(()))){
-            connection.pending.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);bail!("设备请求未能发送");
-        }
-        let result=tokio::time::timeout(Duration::from_secs(100),rx).await;
-        connection.pending.lock().unwrap_or_else(|e|e.into_inner()).remove(&id);
-        match result {Ok(Ok(value))=>value.map_err(|e|anyhow!(e)),_=>bail!("设备请求超时或中断；不会自动重发，请刷新会话确认提交结果")}
     }
     pub async fn approve(&self,id:&str)->Result<()> {
         let peer=self.peers.read().await.get(id).cloned().ok_or_else(||anyhow!("设备不存在"))?;
@@ -442,5 +441,48 @@ impl Host {
         self.cancel.cancel();
         #[cfg(feature = "local-executor")]
         self.codex.shutdown().await;
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn cancelled_remote_request_releases_slot_before_or_after_send() {
+        let host = Host::new(Settings::default());
+        let (config, code, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+        let device = config.id.clone();
+        host.add(config, code).await.unwrap();
+        let peer = host.peers.read().await[&device].clone();
+        let (outgoing, mut frames) = mpsc::channel(1);
+        let connection = Arc::new(Connection {
+            outgoing,
+            pending: PendingRequests::default(),
+            ready: AtomicBool::new(true),
+            cancel: peer.cancel.child_token(),
+            requests: Arc::new(Semaphore::new(16)),
+        });
+        *peer.connection.write().await = Some(connection.clone());
+        peer.view.write().await.peer_sharing = true;
+
+        for wait_to_send in [true, false] {
+            if wait_to_send {
+                connection.outgoing.try_send(Control::Ping).ok().unwrap();
+            }
+            let mut call = Box::pin(host.call(&device, "thread/read", Value::Null));
+            assert!(futures_util::poll!(&mut call).is_pending());
+            assert!(!connection.pending.is_empty());
+            drop(call);
+            assert!(connection.pending.is_empty(), "仍有等待项，wait_to_send={wait_to_send}");
+            let frame = frames.try_recv().unwrap();
+            assert!(match frame {
+                Control::Ping => wait_to_send,
+                Control::Request { .. } => !wait_to_send,
+                _ => false,
+            });
+            assert!(frames.try_recv().is_err());
+        }
     }
 }
