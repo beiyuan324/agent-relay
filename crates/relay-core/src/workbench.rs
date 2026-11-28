@@ -1,4 +1,4 @@
-use crate::{host::Host, storage, AppEvent, APPROVAL_RESOLVED};
+use crate::{host::Host, model::terminal_turn_status, storage, AppEvent, APPROVAL_RESOLVED};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -527,7 +527,7 @@ impl Workbench {
         let mut state = self.state.lock().await;
         let session = state.session_mut(&queue.device, &queue.thread_id);
         ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
-        let terminal = response["turn"]["status"].as_str().filter(|status| matches!(*status, "completed" | "failed" | "interrupted"));
+        let terminal = terminal_turn_status(&response["turn"]);
         if session.sequence == sequence { session.running = terminal.is_none(); }
         if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
             if let Some(created) = state.snapshot.created.get_mut(&key(&queue.device, draft_id)) {

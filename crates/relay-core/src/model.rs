@@ -6,6 +6,10 @@ pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 pub const APPROVAL_RESOLVED: &str = "relay/approvalResolved";
 pub(crate) const CODEX_REQUEST_RESOLVED: &str = "serverRequest/resolved";
 
+pub(crate) fn terminal_turn_status(turn: &Value) -> Option<&str> {
+    turn["status"].as_str().filter(|status| matches!(*status, "completed" | "failed" | "interrupted"))
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Identity { pub id: String, pub name: String, pub platform: String }

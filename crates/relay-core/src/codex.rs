@@ -1,10 +1,12 @@
-use crate::{model::{APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::PendingRequests};
+use crate::{model::{terminal_turn_status, APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::PendingRequests};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{broadcast, mpsc, oneshot, Mutex}};
 use tokio_util::sync::CancellationToken;
 pub use crate::discovery::discover;
+
+const PENDING_COMMAND: &str = "relay:pending-command";
 
 pub struct Codex {
     installation: Mutex<Installation>,
@@ -381,27 +383,9 @@ impl Codex {
                 ensure!(!lock(&client.approvals).values().any(|approval| approval.message["params"]["threadId"].as_str() == Some(thread.as_str())), "请先处理此会话的待办审批");
             }
             if matches!(method, "thread/compact/start" | "thread/fork") { ensure!(!lock(&client.unmaterialized).contains_key(&thread), "发送首条消息后才可执行此命令"); }
-            if starts_work {
-                client.resume(&thread).await?;
-                let mut active = lock(&client.active);
-                ensure!(!active.contains_key(&thread), "此会话已有回合正在运行");
-                active.insert(thread.clone(), "relay:pending-command".into());
-            }
+            if starts_work { return client.start_turn(&thread, method, params, PENDING_COMMAND).await; }
             if method == "thread/fork" { params["excludeTurns"] = json!(true); params["deferGoalContinuation"] = json!(true); }
-            let response = client.request(method, params).await;
-            if starts_work {
-                match &response {
-                    Ok(value) => {
-                        if let Some(turn) = value["turn"]["id"].as_str() {
-                            lock(&client.unmaterialized).remove(&thread);
-                            // A completed notification may precede the response.
-                            if let Some(active) = lock(&client.active).get_mut(&thread) { if active.as_str() == "relay:pending-command" { *active = turn.into(); } }
-                        }
-                    }
-                    Err(_) => { lock(&client.active).remove(&thread); }
-                }
-            }
-            return response;
+            return client.request(method, params).await;
         }
         if matches!(method, "thread/archive" | "thread/unarchive") {
             ensure!(params.as_object().unwrap().keys().all(|key| key == "threadId"), "归档请求包含未开放的字段");
@@ -426,23 +410,7 @@ impl Codex {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?.to_string();
             let _start_guard=client.lock_thread(&thread).await;
             ensure!(!lock(&client.active).contains_key(&thread), "此会话已有回合正在运行");
-            client.resume(&thread).await?;
-            {
-                let mut active = lock(&client.active);
-                ensure!(!active.contains_key(&thread), "此会话已有回合正在运行");
-                active.insert(thread.clone(),String::new());
-            }
-            let response = client.request(method,params).await;
-            match &response {
-                Ok(value) => {
-                    if let Some(turn) = value["turn"]["id"].as_str() {
-                        lock(&client.unmaterialized).remove(&thread);
-                        if let Some(active) = lock(&client.active).get_mut(&thread) { *active = turn.into(); }
-                    }
-                }
-                Err(_) => { lock(&client.active).remove(&thread); }
-            }
-            return response;
+            return client.start_turn(&thread, method, params, "").await;
         }
         if method == "thread/resume" {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?;
@@ -491,6 +459,35 @@ impl Client {
             Err(_) => bail!("Codex 请求超时；不会自动重发，请刷新会话确认提交结果"),
         }
     }
+    async fn start_turn(&self, thread: &str, method: &str, params: Value, marker: &str) -> Result<Value> {
+        self.resume(thread).await?;
+        {
+            let mut active = lock(&self.active);
+            ensure!(!active.contains_key(thread), "此会话已有回合正在运行");
+            active.insert(thread.into(), marker.into());
+        }
+        let response = self.request(method, params).await;
+        match &response {
+            Ok(value) => {
+                let turn = &value["turn"];
+                if let Some(id) = turn["id"].as_str() {
+                    lock(&self.unmaterialized).remove(thread);
+                    let mut active = lock(&self.active);
+                    // 完成事件可能先于回执，新的回合也可能已经启动。
+                    if let Some(current) = active.get_mut(thread) {
+                        if terminal_turn_status(turn).is_some() {
+                            if current == marker || current == id { active.remove(thread); }
+                        } else if current == marker {
+                            *current = id.into();
+                        }
+                    }
+                }
+            }
+            Err(_) => { lock(&self.active).remove(thread); }
+        }
+        response
+    }
+
     async fn resume(&self, id: &str) -> Result<Value> {
         let _guard = self.resume_lock.lock().await;
         ensure!(!self.ended.is_cancelled(), "Codex 进程连接已结束");
@@ -505,7 +502,7 @@ impl Client {
         let mut active = lock(&self.active);
         // Turn notifications received during resume are newer than its snapshot.
         if active.get(id).cloned() != observed_active { return Ok(result); }
-        if !active.get(id).is_some_and(|turn| turn.as_str() == "relay:pending-command") { active.remove(id); }
+        if !active.get(id).is_some_and(|turn| turn.as_str() == PENDING_COMMAND) { active.remove(id); }
         if result["thread"]["status"]["type"]=="active" { active.insert(id.into(),String::new()); }
         if let Some(turns) = result["thread"]["turns"].as_array() {
             for turn in turns {
@@ -545,6 +542,35 @@ mod tests {
         assert_eq!(receiver.try_recv().unwrap(), json!({"method": "relay/approvalResolved", "params": {"id": "relay-id"}}));
         assert!(matches!(receiver.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
         assert!(lock(&client.approvals).contains_key("other-id"));
+    }
+
+    #[tokio::test]
+    async fn terminal_start_replies_release_local_active_work_without_a_notification() {
+        for method in ["turn/start", "thread/compact/start", "review/start"] {
+            let (writer, mut writes) = mpsc::channel(4);
+            let client = client(writer);
+            let codex = Codex::new(String::new());
+            *codex.client.lock().await = Some(client.clone());
+            let actor = tokio::spawn(async move {
+                for (expected, result) in [
+                    ("thread/resume", json!({"thread":{"id":"thread","status":{"type":"idle"}}})),
+                    (method, json!({"turn":{"id":"finished","status":"failed"}})),
+                ] {
+                    let job = writes.recv().await.unwrap();
+                    let request: Value = serde_json::from_slice(&job.data).unwrap();
+                    assert_eq!(request["method"], expected);
+                    client.pending.resolve(request["id"].as_str().unwrap(), || Ok(result));
+                    job.done.send(Ok(())).unwrap();
+                }
+            });
+            let mut params = json!({"threadId":"thread"});
+            if method == "turn/start" { params["input"] = json!([]); }
+            if method == "review/start" { params["target"] = json!({"type":"uncommittedChanges"}); }
+            let result = codex.call(method, params).await.unwrap();
+            actor.await.unwrap();
+            assert_eq!(result["turn"]["status"], "failed");
+            assert!(!codex.has_pending_work().await, "{method}");
+        }
     }
 
     #[tokio::test]
