@@ -12,6 +12,7 @@ pub mod net;
 pub mod projects;
 #[cfg(feature = "local-executor")]
 mod prompts;
+pub mod storage;
 pub mod workbench;
 pub mod relay;
 pub mod remote;

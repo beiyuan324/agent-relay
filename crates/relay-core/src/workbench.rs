@@ -1,8 +1,8 @@
-use crate::{host::Host, AppEvent};
+use crate::{host::Host, storage, AppEvent};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, io::Write, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
+use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
 use tokio::sync::{broadcast, Mutex, Notify};
 
 pub fn key(device: &str, thread: &str) -> String { json!([device, thread]).to_string() }
@@ -138,20 +138,30 @@ impl Workbench {
     fn report(&self, error: anyhow::Error) {
         let _ = self.host.events.send(AppEvent::Diagnostic { message: error.to_string(), device: None });
     }
-    fn publish(&self, state: &mut State) -> Result<()> {
+    fn update_snapshot(&self, state: &mut State, rollback: Option<Snapshot>) -> Result<()> {
         state.snapshot.revision += 1;
         state.snapshot.queues.retain(|_, queue| !queue.items.is_empty());
-        if let Some(path) = &self.path {
-            let parent = path.parent().ok_or_else(|| anyhow!("草稿目录无效"))?;
-            std::fs::create_dir_all(parent)?;
-            let mut file = tempfile::NamedTempFile::new_in(parent)?;
-            serde_json::to_writer(&mut file, &state.snapshot)?;
-            file.flush()?;
-            file.as_file().sync_all()?;
-            file.persist(path).map_err(|error| anyhow!("无法保存草稿和待发消息：{error}"))?;
+        let saved = self.path.as_ref().map_or(Ok(()), |path| {
+            storage::replace_file(path, |file| Ok(serde_json::to_writer(file, &state.snapshot)?))
+                .context("无法保存草稿和待发消息")
+        });
+        match (saved, rollback) {
+            (Err(error), Some(previous)) => {
+                state.snapshot = previous;
+                Err(error)
+            }
+            (saved, _) => {
+                let _ = self.events.send(state.snapshot.clone());
+                saved
+            }
         }
-        let _ = self.events.send(state.snapshot.clone());
-        Ok(())
+    }
+    fn commit(&self, state: &mut State, previous: Snapshot) -> Result<()> {
+        self.update_snapshot(state, Some(previous))
+    }
+    fn publish(&self, state: &mut State) -> Result<()> {
+        // 外部事件或安全暂停已经生效，保存失败仍要同步内存中的实际状态。
+        self.update_snapshot(state, None)
     }
     pub async fn snapshot(&self) -> Snapshot { self.state.lock().await.snapshot.clone() }
     fn store_draft(snapshot: &mut Snapshot, draft_key: String, draft: Value, thread: Option<Value>) {
@@ -170,11 +180,7 @@ impl Workbench {
         let mut state = self.state.lock().await;
         let previous = state.snapshot.clone();
         Self::store_draft(&mut state.snapshot, draft_key, draft, thread);
-        if let Err(error) = self.publish(&mut state) {
-            state.snapshot = previous;
-            return Err(error);
-        }
-        Ok(())
+        self.commit(&mut state, previous)
     }
     pub async fn enqueue(&self, device: String, thread: Value, mut item: QueuedMessage, draft: Option<DraftTransition>) -> Result<Snapshot> {
         let id = thread["id"].as_str().ok_or_else(|| anyhow!("缺少会话标识"))?.to_owned();
@@ -194,7 +200,7 @@ impl Workbench {
                 Self::store_draft(&mut state.snapshot, draft.key, draft.next, None);
             }
         }
-        if let Err(error)=self.publish(&mut state) {state.snapshot=previous;return Err(error);}
+        self.commit(&mut state, previous)?;
         self.wake.notify_one();
         Ok(state.snapshot.clone())
     }
@@ -212,10 +218,7 @@ impl Workbench {
             let thread = queue.thread.clone();
             Self::store_draft(&mut state.snapshot, key, item.draft.clone(), Some(thread));
         }
-        if let Err(error) = self.publish(&mut state) {
-            state.snapshot = previous;
-            return Err(error);
-        }
+        self.commit(&mut state, previous)?;
         Ok(item)
     }
     pub async fn pause(&self, queue_key: &str, reason: String) -> Result<()> {
@@ -237,9 +240,9 @@ impl Workbench {
             item.status = "queued".into(); item.error = None;
         }
         queue.paused = None;
+        self.commit(&mut state, previous)?;
         let session = state.sessions.entry(queue_key.into()).or_default();
         session.synced = false; session.running = false; session.blocked = false;
-        if let Err(error)=self.publish(&mut state) {state.snapshot=previous;return Err(error);}
         self.wake.notify_one();
         Ok(())
     }

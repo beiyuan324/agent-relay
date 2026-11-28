@@ -43,6 +43,34 @@ async fn failed_persistence_does_not_accept_or_send_the_message() {
     assert!(bench.snapshot().await.queues.is_empty());
 }
 #[tokio::test]
+async fn publishes_an_observed_pause_even_when_the_snapshot_cannot_be_saved() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workbench.json");
+    let bench = Workbench::new(Host::new(Settings::default()), Some(path.clone())).unwrap();
+    bench.enqueue("peer".into(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+    let saved = dir.path().join("last-good.json");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::create_dir(&path).unwrap();
+    let mut events = bench.events.subscribe();
+    let queue_key = key("peer", "thread");
+    let event = AppEvent::Codex { device: "peer".into(), message: json!({"method":"thread/closed","params":{"threadId":"thread"}}) };
+    bench.state.lock().await.sessions.entry(queue_key.clone()).or_default().blocked = true;
+    assert!(bench.observe(event).await.is_err());
+    let updated = events.try_recv().unwrap();
+    assert!(updated.queues[&queue_key].paused.is_some());
+    let original: Snapshot = serde_json::from_slice(&std::fs::read(saved).unwrap()).unwrap();
+    assert_eq!(updated.revision, original.revision + 1);
+    assert_eq!(original.queues[&queue_key].paused, None);
+
+    assert!(bench.resume(&queue_key, None).await.is_err());
+    assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+    let after = bench.snapshot().await;
+    assert_eq!(after.revision, updated.revision);
+    assert_eq!(after.queues[&queue_key].paused, updated.queues[&queue_key].paused);
+    assert!(bench.state.lock().await.sessions[&queue_key].blocked);
+}
+
+#[tokio::test]
 async fn cannot_remove_a_message_being_submitted() {
     let bench=Workbench::new(Host::new(Settings::default()),None).unwrap();
     bench.enqueue("peer".into(),json!({"id":"thread"}),item("first"),None).await.unwrap();

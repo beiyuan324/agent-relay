@@ -1,5 +1,5 @@
 use anyhow::{anyhow, Context, Result};
-use relay_core::{host::Host, relay, workbench::{Workbench, QueuedMessage}, AppEvent, ConnectionMode, Settings};
+use relay_core::{host::Host, relay, storage, workbench::{Workbench, QueuedMessage}, AppEvent, ConnectionMode, Settings};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{collections::{HashSet, VecDeque}, io::Write, path::PathBuf, sync::{Arc, OnceLock}};
@@ -48,12 +48,8 @@ impl Desktop {
         if saved.as_ref()==Some(&bytes){return Ok(());}
         let path=self.path.clone();
         let bytes=tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
-            let parent=path.parent().ok_or_else(||anyhow!("设置目录无效"))?;
-            std::fs::create_dir_all(parent)?;
-            let mut file=tempfile::NamedTempFile::new_in(parent)?;
-            file.write_all(&bytes)?;
-            file.as_file().sync_all()?;
-            file.persist(&path).map_err(|_|anyhow!("无法原子保存设置，请检查目录权限"))?;
+            storage::replace_file(&path, |file| Ok(file.write_all(&bytes)?))
+                .context("无法原子保存设置，请检查目录权限")?;
             Ok(bytes)
         }).await??;
         *saved=Some(bytes); Ok(())
