@@ -183,6 +183,37 @@ it.each([false, true])("never pages a new query with the old cursor (archived: %
   const rows = archived ? result.current.archivedThreads : result.current.threads;
   expect(rows.map(thread => thread.id)).toEqual(["query", "second"]);
 });
+it.each([false, true])("stops a cursor cycle without discarding loaded sessions (archived: %s)", async archived => {
+  const read = vi.fn((params: Json) => ({
+    data: [{ id: params.cursor || "first" }],
+    nextCursor: params.cursor === "alpha" ? "beta" : "alpha",
+  }));
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) =>
+    method === "thread/list" && params.archived === archived ? read(params) : { data: [], requests: [] });
+  const onError = vi.fn();
+  const { result } = renderHook(() => useWorkbench("local", true, onError));
+  if (archived) act(() => { result.current.toggleArchive(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  const more = () => archived ? result.current.loadMoreArchived : result.current.loadMore;
+  await act(async () => { await more()(); });
+  const previousLoad = more();
+  await act(async () => { await previousLoad(); });
+
+  expect(archived ? result.current.archivedNextCursor : result.current.nextCursor).toBeNull();
+  expect((archived ? result.current.archivedThreads : result.current.threads).map(thread => thread.id)).toEqual(["first", "alpha", "beta"]);
+  if (archived) expect(result.current.archivedError).toBe("Codex 返回了重复的会话分页游标");
+  else expect(onError).toHaveBeenCalledWith("Codex 返回了重复的会话分页游标");
+  await act(async () => { await previousLoad(); await more()(); });
+  expect(read.mock.calls.map(([params]) => params.cursor)).toEqual([null, "alpha", "beta"]);
+
+  if (archived) await act(async () => { await result.current.retryArchived(); });
+  else {
+    act(() => { result.current.refresh(); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  }
+  expect(archived ? result.current.archivedNextCursor : result.current.nextCursor).toBe("alpha");
+});
+
 it("invalidates an active page when a thread moves to the archive", async () => {
   const oldPage = deferred();
   const read = vi.fn(async (params: Json) => params.archived

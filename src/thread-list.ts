@@ -3,6 +3,8 @@ import { call } from "./api";
 import { message } from "./presentation";
 import type { Json } from "./relay-types";
 
+type NextPage = { cursor: string; load: () => Promise<void> };
+
 interface ThreadListOptions {
   device: string;
   enabled: boolean;
@@ -15,7 +17,7 @@ interface ThreadListOptions {
 
 export function useThreadList({ device, enabled, archived, term, revision, project, onError }: ThreadListOptions) {
   const [rows, updateRows] = useState<Json[]>([]);
-  const [next, setNext] = useState<{ cursor: string; load: () => Promise<void> } | null>(null);
+  const [next, setNext] = useState<NextPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const callbacks = useRef({ project, onError });
@@ -30,10 +32,16 @@ export function useThreadList({ device, enabled, archived, term, revision, proje
     if (!enabled) return;
     let stopped = false;
     let fetching = false;
+    const consumed = new Set<string>();
+    let nextPage: NextPage | null = null;
     const load = async (cursor: string | null) => {
       if (stopped || fetching) return;
       fetching = true;
-      if (!cursor) setNext(null);
+      if (cursor === null) {
+        consumed.clear();
+        nextPage = null;
+        setNext(null);
+      }
       setLoading(true);
       setError("");
       try {
@@ -47,8 +55,22 @@ export function useThreadList({ device, enabled, archived, term, revision, proje
           const listed = cursor ? [...previous, ...data.filter(row => !previous.some(thread => thread.id === row.id))] : data;
           return [...pending, ...listed.filter(row => !pending.some(thread => thread.id === row.id))];
         });
-        const nextCursor = result.nextCursor || null;
-        setNext(nextCursor ? { cursor: nextCursor, load: () => load(nextCursor) } : null);
+        if (cursor !== null) consumed.add(cursor);
+        const nextCursor = result.nextCursor ?? null;
+        const cursorError = nextCursor !== null && typeof nextCursor !== "string" ? "Codex 返回了无效的会话分页游标"
+          : nextCursor && consumed.has(nextCursor) ? "Codex 返回了重复的会话分页游标" : null;
+        nextPage = null;
+        if (nextCursor && !cursorError) {
+          const page: NextPage = {
+            cursor: nextCursor,
+            load: async () => {
+              if (nextPage === page) await load(nextCursor);
+            },
+          };
+          nextPage = page;
+        }
+        setNext(nextPage);
+        if (cursorError) throw new Error(cursorError);
       } catch (failure) {
         if (!stopped) {
           const detail = message(failure);
