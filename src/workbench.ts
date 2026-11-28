@@ -274,7 +274,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       const retainedPrefix = preserveHistory && !historyError ? retainedTurns.slice(0, overlap < 0 ? retainedTurns.length : overlap) : [];
       setCache(previous => {
         const history = { ...previous[key], ...thread, turns: historyError ? previous[key]?.turns || thread.turns || [] : [...retainedPrefix, ...(thread.turns || [])] };
-        return { ...previous, [key]: { ...mergeLive(history, previous[key], touched), relayMode: previous[key]?.relayMode ?? result?.collaborationMode?.mode, relayServiceTier: previous[key]?.relayServiceTier ?? result?.serviceTier ?? undefined, interrupted: false, relayArchived: archived } };
+        const existing = previous[key];
+        // null 表示用户选择沿用主机设置，刷新时保留这项选择。
+        const relayMode = existing?.relayMode !== undefined ? existing.relayMode : result?.collaborationMode?.mode;
+        return { ...previous, [key]: { ...mergeLive(history, existing, touched), relayMode, relayServiceTier: existing?.relayServiceTier ?? result?.serviceTier ?? undefined, interrupted: false, relayArchived: archived } };
       });
       if (result && !archived) {
         setPermissions({ approvalPolicy: result.approvalPolicy, sandbox: result.sandbox, model: result.model, reasoningEffort: result.reasoningEffort });
@@ -582,7 +585,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (!startsWork && commandTokens.current[key] === operation) updateCommand(key);
     }
   };
-  const setMode = (mode: CollaborationMode) => {
+  const setMode = (mode: CollaborationMode | null) => {
     const current = active.current;
     if (!current.selected) return;
     const key = keyOf(current.device, current.selected);
@@ -610,6 +613,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   };
   const thread = selected ? cache[keyOf(device, selected)] : undefined;
   const session = selected ? sessions.get(keyOf(device, selected)) : undefined;
+  const collaborationMode = (thread?.relayMode ?? undefined) as CollaborationMode | undefined;
   const ready = available && !!session?.ready;
   useEffect(() => {
     if (!ready || !selected || thread?.relayDraft || thread?.relayHistoryPending) return;
@@ -666,7 +670,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     queue: selectedQueue?.items || [],
     queuePaused: selectedQueue?.paused,
     removeQueued, resumeQueue, runCommand, setMode, setServiceTier,
-    mode: (thread?.relayMode || "default") as CollaborationMode,
+    collaborationMode, mode: collaborationMode ?? "default",
     serviceTier: thread?.relayServiceTier as string | undefined,
     commandBusy: selected ? commandState[keyOf(device, selected)] : undefined,
     ready, resumeError: session?.resumeError, historyError: session?.historyError,

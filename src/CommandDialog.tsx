@@ -4,7 +4,8 @@ import { AlertCircle, Loader2 } from "lucide-react";
 import type { Json } from "./relay-types";
 import { Modal } from "./Modal";
 import type { ComposerDraft } from "./mentions";
-import { EFFORT_LABELS, type SlashCommand } from "./slash-commands";
+import type { ModelOption } from "./composer-model";
+import type { SlashCommand } from "./slash-commands";
 
 export type CommandDialogKind = "model" | "reasoning" | "review" | "rename" | "status" | "mcp" | "help" | "goal" | "prompt";
 const titles: Record<CommandDialogKind, string> = {
@@ -22,8 +23,9 @@ export interface CommandDialogState {
   prompt?: { content: string; argumentHint: string };
   suffix?: ComposerDraft;
 }
-export function CommandDialog({ state, commands, models, model, effort, close, apply }: {
-  state: CommandDialogState; commands: SlashCommand[]; models: Json[]; model: string; effort: string;
+export function CommandDialog({ state, commands, modelOptions, effortOptions, model, effort, close, apply }: {
+  state: CommandDialogState; commands: SlashCommand[]; modelOptions: ModelOption[]; effortOptions: ModelOption[];
+  model: string; effort: string;
   close: () => void; apply: (value: Json) => Promise<void>;
 }) {
   const { kind } = state;
@@ -61,13 +63,12 @@ export function CommandDialog({ state, commands, models, model, effort, close, a
   };
   const readonly = ["status", "mcp", "help"].includes(kind);
   const empty = kind === "rename" || kind === "goal" || (kind === "review" && target !== "uncommittedChanges");
-  const selectedModel = models.find(item => (item.model || item.id) === model);
   const rates: Json[] = data.rateLimitsByLimitId ? Object.values(data.rateLimitsByLimitId) as Json[] : data.rateLimits ? [data.rateLimits] : [];
-  return <Modal title={titles[kind]} subtitle={state.info?.deviceName} close={close} footer={readonly ? <button className="secondary full" onClick={close}>关闭</button> : <div className="dialog-footer"><button className="secondary" disabled={busy} onClick={close}>取消</button><button className="primary" disabled={busy || loading || (!!empty && !value.trim()) || (kind === "model" && !value)} onClick={() => void submit()}>{busy && <Loader2 size={14} className="spin" />}{kind === "review" ? "开始审查" : kind === "goal" ? data.goal ? "更新目标" : "开始目标" : "确定"}</button></div>}>
+  return <Modal title={titles[kind]} subtitle={state.info?.deviceName} close={close} footer={readonly ? <button className="secondary full" onClick={close}>关闭</button> : <div className="dialog-footer"><button className="secondary" disabled={busy} onClick={close}>取消</button><button className="primary" disabled={busy || loading || (!!empty && !value.trim())} onClick={() => void submit()}>{busy && <Loader2 size={14} className="spin" />}{kind === "review" ? "开始审查" : kind === "goal" ? data.goal ? "更新目标" : "开始目标" : "确定"}</button></div>}>
     {loading && <div className="command-loading" role="status"><Loader2 size={16} className="spin" />正在读取执行电脑的状态…</div>}
     {kind === "prompt" && <div className="form-group"><label htmlFor="prompt-arguments">{state.initial}</label><input id="prompt-arguments" autoFocus value={value} disabled={busy} placeholder={state.prompt?.argumentHint || '填写参数，例如 NAME="内容" 或位置参数'} onChange={event => setValue(event.target.value)} /></div>}
-    {kind === "model" && <div className="form-group"><label htmlFor="command-model">后续消息使用的模型</label><select id="command-model" value={value} disabled={busy} onChange={event => setValue(event.target.value)}><option value="" disabled>选择可用模型</option>{models.map(item => <option key={item.id || item.model} value={item.model || item.id}>{item.displayName || item.model || item.id}</option>)}</select></div>}
-    {kind === "reasoning" && <div className="form-group"><label htmlFor="command-effort">推理强度</label><select id="command-effort" value={value} disabled={busy} onChange={event => setValue(event.target.value)}><option value="">模型默认</option>{(selectedModel?.supportedReasoningEfforts || []).map((item: Json) => <option key={item.reasoningEffort} value={item.reasoningEffort}>{EFFORT_LABELS[item.reasoningEffort] || item.reasoningEffort}</option>)}</select></div>}
+    {kind === "model" && <div className="form-group"><label htmlFor="command-model">后续消息使用的模型</label><select id="command-model" value={value} disabled={busy} onChange={event => setValue(event.target.value)}>{modelOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></div>}
+    {kind === "reasoning" && <div className="form-group"><label htmlFor="command-effort">推理强度</label><select id="command-effort" value={value} disabled={busy} onChange={event => setValue(event.target.value)}><option value="">模型默认</option>{effortOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></div>}
     {kind === "rename" && <form onSubmit={event => { event.preventDefault(); void submit(); }}><div className="form-group"><label htmlFor="command-name">会话名称</label><input id="command-name" autoFocus value={value} maxLength={120} disabled={busy} onChange={event => setValue(event.target.value)} /></div></form>}
     {kind === "review" && <div className="form-group"><label htmlFor="review-target">审查范围</label><select id="review-target" value={target} disabled={busy} onChange={event => { setTarget(event.target.value); setValue(""); }}><option value="uncommittedChanges">未提交的修改</option><option value="baseBranch">与基础分支比较</option><option value="commit">指定提交</option><option value="custom">自定义审查说明</option></select>{target !== "uncommittedChanges" && <><label htmlFor="review-value">{target === "baseBranch" ? "基础分支" : target === "commit" ? "提交 SHA" : "审查说明"}</label><textarea id="review-value" autoFocus rows={3} value={value} disabled={busy} onChange={event => setValue(event.target.value)} /></>}</div>}
     {kind === "goal" && !loading && <><div className="form-group"><label htmlFor="goal-objective">持续目标</label><textarea id="goal-objective" autoFocus rows={5} value={value} disabled={busy} onChange={event => setValue(event.target.value)} /><label htmlFor="goal-budget">Token 预算（可选）</label><input id="goal-budget" inputMode="numeric" value={budget} disabled={busy} onChange={event => setBudget(event.target.value)} /></div>{data.goal && <div className="goal-controls"><span>状态：{goalLabel(data.goal.status)}</span><span>已用 {Number(data.goal.tokensUsed || 0).toLocaleString()} tokens</span><button className="secondary small" disabled={busy} onClick={() => void submit({ action: "status", status: data.goal.status === "active" ? "paused" : "active" })}>{data.goal.status === "active" ? "暂停目标" : "继续目标"}</button><button className="secondary small" disabled={busy} onClick={() => void submit({ action: "clear" })}>清除目标</button></div>}</>}

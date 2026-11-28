@@ -72,4 +72,3 @@ export function expandPrompt(content: string, argument: string) {
     return value;
   });
 }
-export const EFFORT_LABELS: Record<string, string> = { minimal: "最小", low: "低", medium: "中", high: "高", xhigh: "极高", max: "最大", ultra: "最高" };

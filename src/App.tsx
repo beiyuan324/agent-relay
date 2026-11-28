@@ -14,7 +14,8 @@ import { MentionComposer } from "./MentionComposer";
 import { MessageQueue } from "./MessageQueue";
 import { ContextUsage } from "./ContextUsage";
 import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./mentions";
-import { EFFORT_LABELS, SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
+import { useComposerModel } from "./composer-model";
+import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
 import { Inspector, Transcript } from "./Transcript";
@@ -94,8 +95,6 @@ export default function App() {
     }
   }, [modalOpen, inspectorDrawer]);
   const [drafts, setDrafts] = useState<Record<string, ComposerDraft>>({});
-  const [model, setModel] = useState("");
-  const [effort, setEffort] = useState("");
   const [sharingBusy, setSharingBusy] = useState(false);
   const searchInput = useRef<HTMLInputElement>(null);
   const composer = useRef<HTMLTextAreaElement>(null);
@@ -151,7 +150,6 @@ export default function App() {
     }
   }, [snapshot, device, local]);
   useEffect(() => {
-    setModel(""); setEffort("");
     setDialog(previous => previous === "new" ? null : previous);
   }, [deviceId]);
   useEffect(() => {
@@ -160,22 +158,6 @@ export default function App() {
   useEffect(() => {
     try { localStorage.setItem(deviceSidebarKey, String(!sidebar)); } catch { /* Keep the current layout when storage is unavailable. */ }
   }, [sidebar]);
-  useEffect(() => {
-    if (!model && workbench.models.length) {
-      const existing = workbench.models.find((m: Json) => m.model === workbench.permissions?.model);
-      const preferred = existing || workbench.models.find((m: Json) => m.isDefault) || workbench.models[0];
-      setModel(preferred.model || preferred.id);
-      setEffort(workbench.permissions?.reasoningEffort || preferred.defaultReasoningEffort || "");
-    }
-  }, [workbench.models, workbench.permissions, model]);
-
-  useEffect(() => {
-    const savedModel = workbench.permissions?.model;
-    if (savedModel && workbench.models.some((item: Json) => (item.model || item.id) === savedModel)) {
-      setModel(savedModel); setEffort(workbench.permissions?.reasoningEffort || "");
-    }
-  }, [workbench.permissions, workbench.models]);
-
   const searching = !!workbench.search.trim();
   const groupProjects = useMemo(() => groupProjectThreads(workbench.threads, workbench.projectCatalog, workbench.search), [workbench.threads, workbench.projectCatalog, workbench.search]);
   const archivedGroups = useMemo(() => groupProjectThreads(workbench.archivedThreads, workbench.projectCatalog, workbench.search).filter(group => group.threads.length), [workbench.archivedThreads, workbench.projectCatalog, workbench.search]);
@@ -263,8 +245,6 @@ export default function App() {
   }, []);
   const draftState = drafts[key] || EMPTY_DRAFT;
   const draft = draftState.text;
-  const selectedModel = workbench.models.find((item: Json) => (item.model || item.id) === model);
-  const efforts: Json[] = selectedModel?.supportedReasoningEfforts || [];
   const signedOut = workbench.environment?.account?.requiresOpenaiAuth && !workbench.environment?.account?.account;
   const activeDraftKey = useRef(key); activeDraftKey.current = key;
   const canCompose = editingQueue === null && available && workbench.ready && !workbench.commandBusy && !workbench.opening && !workbench.thread?.relayArchived && !workbench.isArchiveBusy(workbench.selected || "") && workbench.environment?.installed !== false && !signedOut;
@@ -286,12 +266,11 @@ export default function App() {
     return () => { stopped = true; };
   }, [deviceId, available]);
   const planPreset = modeCatalog.device === deviceId ? modeCatalog.modes.find(mode => mode.mode === "plan") : undefined;
-  const effectiveModel = model || workbench.permissions?.model || selectedModel?.model || (workbench.models.find(item => item.isDefault) || workbench.models[0])?.model || planPreset?.model || "";
-  const fastTier = (selectedModel?.serviceTiers || []).find((tier: Json) => tier.name?.toLowerCase() === "fast" || tier.id === "fast" || tier.id === "priority");
+  const { model, effort, modelLabel, effortLabel, modelOptions, effortOptions, fastTierId, serviceTier, selectModel, selectEffort, restoreModel, modelForTurn } =
+    useComposerModel({ scope: key, models: workbench.models, settings: workbench.permissions, planModel: planPreset?.model, serviceTier: workbench.serviceTier });
   useEffect(() => {
-    if (!selectedModel || !workbench.serviceTier || workbench.serviceTier === "default") return;
-    if (!(selectedModel.serviceTiers || []).some((tier: Json) => tier.id === workbench.serviceTier)) workbench.setServiceTier("default");
-  }, [selectedModel, workbench.serviceTier]);
+    if (serviceTier === "default" && workbench.serviceTier !== serviceTier) workbench.setServiceTier(serviceTier);
+  }, [serviceTier, workbench.serviceTier]);
   const persisted = !!workbench.selected && !workbench.thread?.relayHistoryPending && !workbench.thread?.relayDraft;
   const occupied = !!workbench.activeTurn || workbench.sending || !!workbench.queue.length || workbench.thread?.status?.type === "active";
   const commands = useMemo(() => [...SLASH_COMMANDS, ...(promptCatalog.device === deviceId ? promptCatalog.commands : [])].map(command => {
@@ -300,15 +279,15 @@ export default function App() {
     if (["compact", "fork", "review", "archive"].includes(command.id) && occupied) disabledReason = "请等待当前回合结束并处理待发消息";
     if (["compact", "review", "fork", "archive"].includes(command.id) && workbench.requests.some(request => isThreadApproval(request, workbench.selected))) disabledReason = "请先处理当前会话的待办审批";
     if (command.id === "plan" && !planPreset && workbench.mode !== "plan") disabledReason = modeCatalog.error ? "执行电脑不支持计划模式，请升级 Codex" : "正在读取可用的协作模式";
-    if (command.id === "fast" && !fastTier) disabledReason = "当前模型未提供 Fast 服务档位";
-    if (command.id === "reasoning" && !efforts.length) disabledReason = "当前模型未提供可选择的推理强度";
+    if (command.id === "fast" && !fastTierId) disabledReason = "当前模型未提供 Fast 服务档位";
+    if (command.id === "reasoning" && !effortOptions.length) disabledReason = "当前模型未提供可选择的推理强度";
     if (command.id === "model" && !workbench.models.length) disabledReason = "执行电脑未提供可用模型";
     if (workbench.commandBusy) disabledReason = workbench.commandBusy;
     return { ...command, disabledReason };
-  }), [deviceId, promptCatalog, persisted, occupied, planPreset, modeCatalog.error, fastTier, efforts.length, workbench.models.length, workbench.mode, workbench.requests, workbench.selected, workbench.commandBusy]);
+  }), [deviceId, promptCatalog, persisted, occupied, planPreset, modeCatalog.error, fastTierId, effortOptions.length, workbench.models.length, workbench.mode, workbench.requests, workbench.selected, workbench.commandBusy]);
   const consumeDraft = (sent: ComposerDraft, draftKey: string, next = EMPTY_DRAFT) => setDrafts(previous => previous[draftKey] === sent ? { ...previous, [draftKey]: next } : previous);
   const enqueueDraft = (input: ComposerDraft, sent: ComposerDraft, next: ComposerDraft, mode?: "default" | "plan") =>
-    workbench.send(input, effectiveModel, effort, mode, workbench.serviceTier, android ? { key, expected: sent, next } : undefined);
+    workbench.send(input, modelForTurn(mode), effort, mode, serviceTier, android ? { key, expected: sent, next } : undefined);
   const togglePlan = () => {
     if (!planPreset && workbench.mode !== "plan") { setError("执行电脑未提供计划模式，请等待模式目录加载或升级 Codex。"); return; }
     workbench.setMode(workbench.mode === "plan" ? "default" : "plan");
@@ -340,22 +319,22 @@ export default function App() {
         workbench.setMode(next); consume(); return;
       }
       if (command.id === "model" && argument) {
-        const chosen = workbench.models.find(item => (item.model || item.id) === argument);
-        if (!chosen) throw new Error("未找到此模型，请使用 /model 从列表选择。");
-        setModel(chosen.model || chosen.id); setEffort(chosen.defaultReasoningEffort || ""); consume(); return;
+        if (!selectModel(argument)) throw new Error("未找到此模型，请使用 /model 从列表选择。");
+        consume(); return;
       }
       if (command.id === "reasoning" && argument) {
-        if (argument !== "default" && !efforts.some(item => item.reasoningEffort === argument)) throw new Error("当前模型不支持此推理强度。");
-        setEffort(argument === "default" ? "" : argument); consume(); return;
+        if (!selectEffort(argument === "default" ? "" : argument)) throw new Error("当前模型不支持此推理强度。");
+        consume(); return;
       }
       if (command.id === "fast") {
         if (argument && !["on", "off"].includes(argument)) throw new Error("用法：/fast [on|off]");
-        workbench.setServiceTier(argument === "off" || (!argument && workbench.serviceTier === fastTier.id) ? "default" : fastTier.id); consume(); return;
+        workbench.setServiceTier(argument === "off" || (!argument && serviceTier === fastTierId) ? "default" : fastTierId!);
+        consume(); return;
       }
       if (command.id === "skills" || command.id === "apps") { consume(editDraft(sent, (command.id === "skills" ? "$" : "@") + argument + (preserved?.text ? " " + preserved.text : ""))); window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(1 + argument.length, 1 + argument.length); }); return; }
       if (command.id === "init") {
         const input = editDraft(sent, "请检查当前项目，并为项目创建或完善 AGENTS.md，记录项目结构、开发约定、常用命令和注意事项。" + (argument ? "\n补充要求：" + argument : ""));
-        if (await enqueueDraft(input, sent, preserved || EMPTY_DRAFT, planPreset || workbench.thread?.relayMode ? workbench.mode : undefined)) consume();
+        if (await enqueueDraft(input, sent, preserved || EMPTY_DRAFT, planPreset || workbench.collaborationMode ? workbench.mode : undefined)) consume();
         return;
       }
       if (command.id === "compact") { if (argument) throw new Error("/compact 不接受额外参数"); await workbench.runCommand("thread/compact/start", {}, scope); consume(); return; }
@@ -373,7 +352,7 @@ export default function App() {
       const kind = (command.id === "usage" ? "status" : command.id) as CommandDialogState["kind"];
       const state: CommandDialogState = { kind, device: deviceId, threadId: workbench.selected || "", argument, initial: kind === "rename" ? threadTitle(workbench.thread || {}) : undefined };
       if (kind === "status") {
-        state.info = { deviceName, "会话 ID": workbench.selected, "执行电脑": deviceName, "项目路径": workbench.thread?.cwd || "未指定", "模型": effectiveModel || "主机默认", "推理强度": EFFORT_LABELS[effort] || effort || "默认", "协作模式": workbench.mode === "plan" ? "计划模式" : "默认模式", "审批策略": typeof workbench.permissions?.approvalPolicy === "string" ? workbench.permissions.approvalPolicy : "未提供", "沙箱": workbench.permissions?.sandbox?.type || "未提供", "上下文用量": workbench.thread?.tokenUsage?.last?.totalTokens ?? workbench.thread?.tokenUsage?.total?.totalTokens ?? "未提供", "上下文窗口": workbench.thread?.tokenUsage?.modelContextWindow ?? "未提供" };
+        state.info = { deviceName, "会话 ID": workbench.selected, "执行电脑": deviceName, "项目路径": workbench.thread?.cwd || "未指定", "模型": modelForTurn(workbench.collaborationMode) || modelLabel, "推理强度": effortLabel, "协作模式": workbench.mode === "plan" ? "计划模式" : "默认模式", "审批策略": typeof workbench.permissions?.approvalPolicy === "string" ? workbench.permissions.approvalPolicy : "未提供", "沙箱": workbench.permissions?.sandbox?.type || "未提供", "上下文用量": workbench.thread?.tokenUsage?.last?.totalTokens ?? workbench.thread?.tokenUsage?.total?.totalTokens ?? "未提供", "上下文窗口": workbench.thread?.tokenUsage?.modelContextWindow ?? "未提供" };
         state.load = () => call(scope.device, "account/rateLimits/read");
       }
       if (kind === "mcp") state.load = async () => {
@@ -410,11 +389,11 @@ export default function App() {
       return;
     }
     const sent = draftState, draftKey = key;
-    if (await enqueueDraft(sent, sent, EMPTY_DRAFT, workbench.thread?.relayMode)) consumeDraft(sent, draftKey);
+    if (await enqueueDraft(sent, sent, EMPTY_DRAFT, workbench.collaborationMode)) consumeDraft(sent, draftKey);
   };
   const implementPlan = async (plan: string) => {
     if (!canCompose || !planPreset) return;
-    const accepted = await workbench.send({ text: "请按以下计划开始实施：\n\n" + plan, mentions: [] }, effectiveModel, effort, "default", workbench.serviceTier);
+    const accepted = await workbench.send({ text: "请按以下计划开始实施：\n\n" + plan, mentions: [] }, modelForTurn("default"), effort, "default", serviceTier);
     if (accepted) workbench.setMode("default");
   };
   const implementPlanRef = useRef(implementPlan); implementPlanRef.current = implementPlan;
@@ -430,8 +409,12 @@ export default function App() {
       setDrafts(previous => ({ ...previous, [key]: next }));
       window.requestAnimationFrame(() => composer.current?.focus());
     }
-    else if (commandDialog.kind === "model") { const chosen = workbench.models.find(item => (item.model || item.id) === value.value); if (!chosen) throw new Error("此模型已不可用"); setModel(value.value); setEffort(chosen.defaultReasoningEffort || ""); }
-    else if (commandDialog.kind === "reasoning") setEffort(value.value);
+    else if (commandDialog.kind === "model") {
+      if (!selectModel(value.value)) throw new Error("此模型已不可用");
+    }
+    else if (commandDialog.kind === "reasoning") {
+      if (!selectEffort(value.value)) throw new Error("当前模型不支持此推理强度。");
+    }
     else if (commandDialog.kind === "rename") await workbench.runCommand("thread/name/set", { name: value.value }, scope);
     else if (commandDialog.kind === "review") await workbench.runCommand("review/start", value, scope);
     else if (commandDialog.kind === "goal") await workbench.runCommand(value.action === "clear" ? "thread/goal/clear" : "thread/goal/set", value.action === "clear" ? {} : value.action === "status" ? { status: value.status } : value, scope);
@@ -447,8 +430,8 @@ export default function App() {
       if (android) savedDrafts.current.set(key, item.draft);
       setDrafts(previous => ({ ...previous, [key]: item.draft }));
       if (activeDraftKey.current !== key) return;
-      setModel(item.model); setEffort(item.effort);
-      if (item.collaborationMode || planPreset) workbench.setMode(item.collaborationMode || "default");
+      restoreModel(item);
+      workbench.setMode(item.collaborationMode ?? null);
       if (item.serviceTier || workbench.serviceTier) workbench.setServiceTier(item.serviceTier || "default");
       window.requestAnimationFrame(() => { if (activeDraftKey.current === key) { composer.current?.focus(); composer.current?.setSelectionRange(item.draft.text.length, item.draft.text.length); } });
     } finally {
@@ -552,7 +535,17 @@ export default function App() {
     </div>;
   });
 
-  const composerSelectors = <div className="composer-selectors"><button type="button" className={`composer-mode ${workbench.mode === "plan" ? "is-plan" : ""}`} aria-pressed={workbench.mode === "plan"} disabled={!canCompose || (!planPreset && workbench.mode !== "plan")} title="Shift + Tab 切换计划模式" onClick={togglePlan}>{workbench.mode === "plan" ? "计划模式" : "默认模式"}</button>{workbench.serviceTier && workbench.serviceTier !== "default" && <span className="composer-tier">Fast</span>}<select aria-label="选择模型" title={selectedModel?.displayName || model || "主机默认模型"} value={model} disabled={!canCompose} onChange={event => { const chosen = workbench.models.find((m: Json) => (m.model || m.id) === event.target.value); setModel(event.target.value); setEffort(chosen?.defaultReasoningEffort || ""); }}><option value="">主机默认模型</option>{workbench.models.map((m: Json) => <option key={m.id || m.model} value={m.model || m.id}>{m.displayName || m.model || m.id}</option>)}</select>{!!efforts.length && <select aria-label="推理强度" value={effort} disabled={!canCompose} onChange={event => setEffort(event.target.value)}><option value="">默认强度</option>{efforts.map((e: Json) => <option key={e.reasoningEffort} value={e.reasoningEffort}>{EFFORT_LABELS[e.reasoningEffort] || e.reasoningEffort}</option>)}</select>}</div>;
+  const composerSelectors = <div className="composer-selectors">
+    <button type="button" className={`composer-mode ${workbench.mode === "plan" ? "is-plan" : ""}`} aria-pressed={workbench.mode === "plan"} disabled={!canCompose || (!planPreset && workbench.mode !== "plan")} title="Shift + Tab 切换计划模式" onClick={togglePlan}>{workbench.mode === "plan" ? "计划模式" : "默认模式"}</button>
+    {serviceTier && serviceTier !== "default" && <span className="composer-tier">Fast</span>}
+    <select aria-label="选择模型" title={modelLabel} value={model} disabled={!canCompose} onChange={event => selectModel(event.target.value)}>
+      {modelOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>
+    {!!effortOptions.length && <select aria-label="推理强度" value={effort} disabled={!canCompose} onChange={event => selectEffort(event.target.value)}>
+      <option value="">默认强度</option>
+      {effortOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+    </select>}
+  </div>;
   const errorInList = mobile && mobilePage === "list";
   const errorBanner = errorText && <div className="error-banner" role="alert" inert={inspectorDrawer}><AlertCircle size={15} /><span>{errorText}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><X size={14} /></button></div>;
   return <div className={`app-frame ${windowMaximized ? "is-maximized" : ""} ${android ? "is-android" : ""} ${mobile ? "is-mobile view-" + mobilePage : ""}`}>
@@ -643,7 +636,7 @@ export default function App() {
             <Transcript thread={workbench.thread} running={available && workbench.ready && !!workbench.activeTurn} older={() => void workbench.older()} hasOlder={!!workbench.olderCursor} loading={workbench.opening} offline={!available} onReference={openReference} onImplementPlan={canCompose && planPreset ? onImplementPlan : undefined} />
             {workbench.ready && !workbench.opening && !!approvalForThread.length && mobile && <button className="mobile-approval-prompt" onClick={() => setApprovalSheet(true)}><ShieldCheck size={19} /><span>{approvalForThread.length} 项待处理审批</span><ChevronRight size={18} /></button>}
             {workbench.ready && !workbench.opening && !!approvalForThread.length && !mobile && <div className="approvals-container">{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</div>}
-            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={workbench.thread.cwd || ""} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{selectedModel?.displayName || model || "模型与模式"}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
+            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={workbench.thread.cwd || ""} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
               <div className="welcome-actions">
                 <button className="primary" disabled={!available || workbench.environment?.installed === false || signedOut} onClick={() => beginNewThread()}><Plus size={16} />新建会话</button>
               </div>
@@ -659,7 +652,7 @@ export default function App() {
     </main>
     {composerOptions && <Modal title="模型与模式" close={() => setComposerOptions(false)} footer={<button className="primary full" onClick={() => setComposerOptions(false)}>完成</button>}>{composerSelectors}</Modal>}
     {approvalSheet && <Modal title="待处理审批" subtitle={deviceName} wide close={() => setApprovalSheet(false)}>{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</Modal>}
-    {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} models={workbench.models} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
+    {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
     {dialog === "pair" && <PairDialog initialUri={pairUri} snapshot={snapshot} close={() => setDialog(null)} changed={refresh} />}
     {dialog === "settings" && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}
     {dialog === "diagnostics" && <DiagnosticsDialog snapshot={snapshot} close={() => setDialog(null)} />}
