@@ -2,10 +2,9 @@ import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, us
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { AlertCircle, Blocks, ChevronRight, FileCode2, ListChecks, Loader2, MessageSquare, X } from "lucide-react";
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 import { displayText as output, messageBody, messageLinks, referenceKind, type MessageReference } from "./message-text";
 import { ToolActivityGroup } from "./ToolActivity";
-export { Approval } from "./Approval";
 
 const PlanContext = createContext<((plan: string) => void) | undefined>(undefined);
 const ReferenceContext = createContext<((reference: MessageReference) => void) | undefined>(undefined);

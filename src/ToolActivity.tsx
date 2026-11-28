@@ -1,5 +1,5 @@
 import { AlertCircle, ChevronDown, FileCode2, Globe2, Image, Loader2, Terminal, Users, Wrench } from "lucide-react";
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 import { displayText as text } from "./message-text";
 
 function commandText(item: Json): string {

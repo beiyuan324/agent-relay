@@ -1,4 +1,4 @@
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 
 export type MentionKind = "file" | "directory" | "skill" | "app";
 export interface MentionTarget {

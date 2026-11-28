@@ -1,7 +1,9 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Blocks, File, Folder, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
-import { call, folder, message, type Json } from "./api";
+import { call } from "./api";
+import type { Json } from "./relay-types";
+import { folderName, message } from "./presentation";
 import { editDraft, fileTarget, insertMention, matchesMention, mentionTrigger, removeMention, validMentions, type ComposerDraft, type MentionKind, type MentionTarget } from "./mentions";
 
 import { matchesCommand, slashTrigger, type SlashCommand } from "./slash-commands";
@@ -150,7 +152,7 @@ export function MentionComposer({ device, threadId, cwd, deviceName, enabled, re
   }, [open, skillsOnly, query, cwd, device, cancellationToken, revision]);
 
   const options = useMemo(() => {
-    const currentProject: MentionTarget[] = !query && cwd ? [{ kind: "directory", name: folder(cwd), label: folder(cwd), path: cwd, relativePath: ".", detail: "当前项目 · " + cwd }] : [];
+    const currentProject: MentionTarget[] = !query && cwd ? [{ kind: "directory", name: folderName(cwd), label: folderName(cwd), path: cwd, relativePath: ".", detail: "当前项目 · " + cwd }] : [];
     const candidates = skillsOnly ? catalog.skills : [...currentProject, ...files, ...catalog.apps];
     const seen = new Set<string>();
     return candidates.filter(target => {

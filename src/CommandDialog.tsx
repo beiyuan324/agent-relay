@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { message } from "./presentation";
 import { AlertCircle, Loader2 } from "lucide-react";
-import { message, type Json } from "./api";
-import { Modal } from "./Dialogs";
+import type { Json } from "./relay-types";
+import { Modal } from "./Modal";
 import type { ComposerDraft } from "./mentions";
 import { EFFORT_LABELS, type SlashCommand } from "./slash-commands";
 

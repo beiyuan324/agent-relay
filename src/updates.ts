@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { message } from "./presentation";
 import { version } from "../package.json";
-import { command, native, message } from "./api";
+import { command, native, subscribeEvent } from "./api";
 
 export interface UpdateStatus {
   revision: number;
@@ -56,7 +56,7 @@ export function useUpdates() {
       }
     };
     void (async () => {
-      dispose = await listen<UpdateStatus>("relay:update", event => { if (!stopped) apply(event.payload); });
+      dispose = await subscribeEvent<UpdateStatus>("relay:update", status => { if (!stopped) apply(status); });
       if (stopped) { dispose(); return; }
       const snapshot = await command<UpdateStatus>("update_status");
       if (stopped) return;

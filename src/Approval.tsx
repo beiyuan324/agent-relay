@@ -1,6 +1,7 @@
 import { useState } from "react";
+import { message } from "./presentation";
 import { ShieldCheck } from "lucide-react";
-import { message, type Json } from "./api";
+import type { Json } from "./relay-types";
 import { approvalChoices, mcpFormContent, mcpFormFields, requestedPermissions, type FormAnswers } from "./approvals";
 
 function details(value: unknown): string { return JSON.stringify(value, null, 2) || ""; }

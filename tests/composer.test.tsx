@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MentionComposer } from "../src/MentionComposer";
 import type { ComposerDraft } from "../src/mentions";
 
-vi.mock("../src/api", () => ({ call: vi.fn(async () => ({ data: [] })), folder: (path: string) => path, message: String }));
+vi.mock("../src/api", () => ({ call: vi.fn(async () => ({ data: [] })) }));
 afterEach(cleanup);
 function setup(mobile: boolean) {
   vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: mobile })));

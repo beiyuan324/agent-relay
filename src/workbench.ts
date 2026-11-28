@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, message, type Json, type RelayEvent } from "./api";
+import { message } from "./presentation";
+import { call } from "./api";
+import type { Json, RelayEvent } from "./relay-types";
 import type { ComposerDraft } from "./mentions";
 import { useNativeWorkbench, type DraftWrite, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
@@ -384,7 +386,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   }
 
   const event = useCallback((event: RelayEvent) => {
-    if (event.type !== "codex" || typeof event.device !== "string" || typeof event.message !== "object") return;
+    if (event.type !== "codex") return;
     const target = event.device;
     const value = event.message;
     const p = value.params || {};

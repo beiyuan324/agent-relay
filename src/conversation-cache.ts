@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 import { applyEvent, pruneCache, retainedBytes } from "./workbench-state";
 
 type Conversations = Readonly<Record<string, Json>>;

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { command, message, native, subscribeEvent, type Json } from "./api";
+import { message } from "./presentation";
+import { command, native, subscribeEvent } from "./api";
+import type { Json } from "./relay-types";
 import { referenceInput, type ComposerDraft } from "./mentions";
 import type { CollaborationMode } from "./slash-commands";
 import { deviceKey } from "./workbench-state";

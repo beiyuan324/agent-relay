@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
+import { message } from "./presentation";
 import { Bell, Battery, ShieldCheck } from "lucide-react";
-import { listen } from "@tauri-apps/api/event";
-import { message, mobileAction, type Json } from "./api";
+import { mobileAction, subscribeEvent } from "./api";
+import type { Json } from "./relay-types";
 
 export function MobileSettings() {
   const [status, setStatus] = useState<Json | null>(null);
@@ -12,7 +13,7 @@ export function MobileSettings() {
     let dispose: (() => void) | undefined;
     const refresh = () => { void mobileAction("status").then(status => { if (!stopped) setStatus(status); }).catch(error => { if (!stopped) setError(message(error)); }); };
     refresh();
-    void listen<Json>("relay:permissions", event => { if (!stopped) setStatus(event.payload); }).then(unlisten => { if (stopped) unlisten(); else dispose = unlisten; });
+    void subscribeEvent<Json>("relay:permissions", status => { if (!stopped) setStatus(status); }).then(unlisten => { if (stopped) unlisten(); else dispose = unlisten; }).catch(error => { if (!stopped) setError(message(error)); });
     window.addEventListener("focus", refresh);
     return () => { stopped = true; dispose?.(); window.removeEventListener("focus", refresh); };
   }, []);

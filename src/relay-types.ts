@@ -1,0 +1,19 @@
+export type Json = Record<string, any>;
+export interface Identity { id: string; name: string; platform: string }
+export interface Device {
+  id: string; peer: Identity | null; mode: "lan" | "relay"; endpoint: string;
+  state: string; approved: boolean; peerApproved: boolean; peerSharing: boolean; error: string | null;
+}
+export interface Settings {
+  identity: Identity; codexPath: string; relayUrl: string; listenPort: number;
+  sharing: boolean; theme: "system" | "light" | "dark"; devices: Json[];
+}
+export interface Snapshot {
+  settings: Settings; devices: Device[]; addresses: { name: string; url: string }[];
+  diagnostics: string[]; listenerError: string | null;
+  capabilities: { localExecution: boolean; hostSharing: boolean; backgroundConnection: boolean };
+}
+export type RelayEvent =
+  | { type: "device"; device: Device }
+  | { type: "codex"; device: string; message: Json }
+  | { type: "diagnostic"; device?: string; message: string };

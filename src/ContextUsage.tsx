@@ -1,5 +1,5 @@
 import { useId } from "react";
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 
 export function ContextUsage({ usage }: { usage?: Json | null }) {
   const tooltipId = useId();

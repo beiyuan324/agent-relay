@@ -1,4 +1,4 @@
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 
 export const isThreadApproval = (request: Json, threadId: string | null) => !request.params?.threadId || request.params.threadId === threadId;
 

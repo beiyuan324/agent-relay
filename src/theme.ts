@@ -1,4 +1,4 @@
-import type { Settings } from "./api";
+import type { Settings } from "./relay-types";
 
 export function applyTheme(preference: Settings["theme"], onChange?: (dark: boolean) => void) {
   const system = preference === "system" ? window.matchMedia("(prefers-color-scheme: dark)") : null;

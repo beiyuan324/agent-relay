@@ -1,4 +1,4 @@
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 
 export interface CodexProject {
   id: string;

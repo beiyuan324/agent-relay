@@ -1,34 +1,15 @@
-import { useEffect, useId, useRef, useState, type ReactNode, type RefObject } from "react";
-import { useFocusScope } from "./ui";
+import { useEffect, useRef, useState } from "react";
+import { Modal } from "./Modal";
 import { UpdateSettings } from "./UpdateSettings";
 import { MobileSettings } from "./MobileSettings";
 import type { Updates } from "./updates";
 import type { CodexProject } from "./projects";
 import { version as appVersion } from "../package.json";
 import { open as pickFile } from "@tauri-apps/plugin-dialog";
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
-import { Check, CheckCircle2, Copy, Globe2, Loader2, ShieldCheck, Wifi, X } from "lucide-react";
-import { android, command, mobileAction, native, message, stateLabels, type Device, type Json, type Snapshot } from "./api";
-
-export async function copy(text: string) {
-  if (native) await writeText(text);
-  else await navigator.clipboard.writeText(text);
-}
-export function Modal({ title, subtitle, close, children, footer, initialFocus, wide = false }: {
-  title: string; subtitle?: string; close: () => void; children: ReactNode;
-  footer?: ReactNode; initialFocus?: RefObject<HTMLElement | null>; wide?: boolean;
-}) {
-  const panel = useRef<HTMLDivElement>(null);
-  const titleId = useId(), subtitleId = useId();
-  useFocusScope(panel, true, close, initialFocus);
-  return <div className="modal-backdrop" onMouseDown={event => { if (event.target === event.currentTarget) close(); }}>
-    <div className={`modal ${wide ? "wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby={titleId} aria-describedby={subtitle ? subtitleId : undefined} ref={panel} tabIndex={-1}>
-      <header className="modal-header"><h2 id={titleId}>{title}</h2>{subtitle && <p className="modal-subtitle" id={subtitleId}>{subtitle}</p>}<button className="icon-button modal-close" aria-label="关闭" onClick={close}><X size={17} /></button></header>
-      <div className="modal-body">{children}</div>
-      {footer && <footer className="modal-footer">{footer}</footer>}
-    </div>
-  </div>;
-}
+import { Check, CheckCircle2, Copy, Globe2, Loader2, ShieldCheck, Wifi } from "lucide-react";
+import { android, command, copyText, mobileAction, native } from "./api";
+import type { Device, Json, Snapshot } from "./relay-types";
+import { deviceStateLabel, message } from "./presentation";
 
 export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snapshot: Snapshot | null; close: () => void; changed: (id?: string) => Promise<void>; initialUri?: string }) {
   const [tab, setTab] = useState<"invite" | "join">(android || initialUri ? "join" : "invite");
@@ -62,7 +43,7 @@ export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snap
     catch (error) { setError(message(error)); }
     finally { setBusy(false); }
   };
-  return <Modal title="添加设备" close={close} footer={tab === "invite" ? created ? <><button className="primary full" onClick={() => { void copy(created.uri).then(() => setCopied(true)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制链接" : "复制配对链接"}</button>{android && <button className="secondary full" onClick={() => { void mobileAction("share", { text: created.uri }).catch(error => setError(message(error))); }}>分享邀请</button>}</> : <button className="primary full" disabled={busy || !(mode === "lan" ? address.trim() : relay.trim())} onClick={() => void invite()}>{busy && <Loader2 className="spin" size={15} />}创建配对链接</button> : <button className="primary full" disabled={busy || !uri.trim()} onClick={() => void join()}>{busy && <Loader2 size={15} className="spin" />}连接设备</button>}>
+  return <Modal title="添加设备" close={close} footer={tab === "invite" ? created ? <><button className="primary full" onClick={() => { void copyText(created.uri).then(() => setCopied(true)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制链接" : "复制配对链接"}</button>{android && <button className="secondary full" onClick={() => { void mobileAction("share", { text: created.uri }).catch(error => setError(message(error))); }}>分享邀请</button>}</> : <button className="primary full" disabled={busy || !(mode === "lan" ? address.trim() : relay.trim())} onClick={() => void invite()}>{busy && <Loader2 className="spin" size={15} />}创建配对链接</button> : <button className="primary full" disabled={busy || !uri.trim()} onClick={() => void join()}>{busy && <Loader2 size={15} className="spin" />}连接设备</button>}>
     <div className="segmented"><button className={tab === "invite" ? "active" : ""} disabled={busy} onClick={() => { setTab("invite"); setError(""); }}>创建邀请</button><button className={tab === "join" ? "active" : ""} disabled={busy} onClick={() => { setTab("join"); setError(""); }}>加入设备</button></div>
     {tab === "invite" ? created ? <div className="form-group"><label htmlFor="invite-uri">配对链接</label><textarea id="invite-uri" className="invite-uri" readOnly value={created.uri} /><div className="hint"><ShieldCheck size={15} />链接包含配对密钥，请仅交给你要连接的电脑。</div></div> : <><div className="connection-choices" role="group" aria-label="连接方式"><button aria-pressed={mode === "lan"} className={mode === "lan" ? "chosen" : ""} onClick={() => setMode("lan")}><Wifi size={21} /><strong>同一网络</strong></button><button aria-pressed={mode === "relay"} className={mode === "relay" ? "chosen" : ""} onClick={() => setMode("relay")}><Globe2 size={21} /><strong>异地连接</strong></button></div>{mode === "lan" ? <div className="form-group"><label htmlFor="lan-address">{android ? "此设备的地址" : "这台电脑的地址"}</label>{!!snapshot?.addresses.length && <select value={snapshot.addresses.some(a => a.url === address) ? address : ""} onChange={event => setAddress(event.target.value)} aria-label="选择网卡"><option value="">手动输入地址</option>{snapshot.addresses.map(a => <option key={a.url} value={a.url}>{a.name} · {a.url}</option>)}</select>}<input id="lan-address" title={address} value={address} placeholder="ws://192.168.1.10:47321" onChange={event => setAddress(event.target.value)} />{snapshot?.listenerError && <p className="error-text">{snapshot.listenerError}</p>}</div> : <div className="form-group"><label htmlFor="relay-address">Workers 中继地址</label><input id="relay-address" title={relay} value={relay} placeholder="https://your-relay.workers.dev" onChange={event => setRelay(event.target.value)} /></div>}</> : <><div className="form-group"><label htmlFor="join-uri">另一台电脑的配对链接</label><textarea id="join-uri" value={uri} placeholder="relay://connect?…" rows={4} autoComplete="off" spellCheck={false} onChange={event => setUri(event.target.value)} /></div></>}
     {error && <p className="error-text" role="alert">{error}</p>}
@@ -79,7 +60,7 @@ export function DeviceDialog({ device, close, changed }: { device: Device; close
   };
   return <Modal title={device.peer?.name || "等待设备加入"} close={close} footer={<>{!remove && !device.approved && device.peer && <button className="primary full" disabled={busy} onClick={() => void action("approve_device")}>信任并确认配对</button>}{remove ? <div className="remove-prompt"><p>取消后立即断开连接，并删除系统中保存的配对密钥。</p><button className="secondary small" disabled={busy} onClick={() => setRemove(false)}>保留配对</button><button className="danger small" disabled={busy} onClick={() => void action("remove_device")}>确认取消配对</button></div> : <div className="dialog-footer"><button className="secondary" disabled={busy || device.state === "credentialMissing"} onClick={() => void action("reconnect_device")}>重新连接</button><button className="danger-text" disabled={busy} onClick={() => setRemove(true)}>取消配对</button></div>}</>}>
     <div className="settings-group">
-      <div className="info-row"><span>连接状态</span><strong>{stateLabels[device.state] || device.state}</strong></div>
+      <div className="info-row"><span>连接状态</span><strong>{deviceStateLabel(device.state)}</strong></div>
       <div className="info-row"><span>连接方式</span><strong>{device.mode === "lan" ? "局域网直连" : "Workers 中继"}</strong></div>
       <div className="info-row"><span>连接地址</span><span className="mono info-value" title={device.endpoint}>{device.endpoint}</span></div>
       {device.peer && <div className="info-row"><span>设备标识</span><span className="mono micro">{device.peer.id.slice(0, 8)}</span></div>}
@@ -165,5 +146,5 @@ export function NewThreadDialog({ projects, initialCwd, initialProjectId, device
 export function DiagnosticsDialog({ snapshot, close }: { snapshot: Snapshot | null; close: () => void }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
   const text = [`Relay ${appVersion} · ${snapshot?.settings.identity.platform || "桌面预览"}`, snapshot?.listenerError, ...(snapshot?.diagnostics || [])].filter(Boolean).join("\n");
-  return <Modal title="连接诊断" close={close} wide footer={<button className="secondary full" onClick={() => { void copy(text).then(() => setCopied(true)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制诊断信息"}</button>}><pre className="diagnostics">{text}{!snapshot?.diagnostics.length && !snapshot?.listenerError ? "\n暂无连接错误。" : ""}</pre>{error && <p className="error-text">{error}</p>}</Modal>;
+  return <Modal title="连接诊断" close={close} wide footer={<button className="secondary full" onClick={() => { void copyText(text).then(() => setCopied(true)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制诊断信息"}</button>}><pre className="diagnostics">{text}{!snapshot?.diagnostics.length && !snapshot?.listenerError ? "\n暂无连接错误。" : ""}</pre>{error && <p className="error-text">{error}</p>}</Modal>;
 }

@@ -1,4 +1,4 @@
-import type { Json } from "./api";
+import type { Json } from "./relay-types";
 
 export const deviceKey = (device: string, id: string) => JSON.stringify([device, id]);
 

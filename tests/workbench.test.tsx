@@ -1,13 +1,13 @@
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkbench } from "../src/workbench";
-import type { Json } from "../src/api";
+import type { Json } from "../src/relay-types";
 import type { NativeWorkbenchSnapshot, QueuedMessage } from "../src/native-workbench";
 import { useConversationCache } from "../src/conversation-cache";
 import { CACHE_MAX_THREADS } from "../src/workbench-state";
 const { rpc, ipc, queueListeners } = vi.hoisted(() => ({ rpc: vi.fn(), ipc: vi.fn(), queueListeners: new Set<(snapshot: NativeWorkbenchSnapshot) => void>() }));
 vi.mock("../src/api", () => ({
-  call: rpc, command: ipc, native: true, message: String,
+  call: rpc, command: ipc, native: true,
   subscribeEvent: async (name: string, handler: (snapshot: NativeWorkbenchSnapshot) => void) => {
     expect(name).toBe("relay:queue");
     queueListeners.add(handler);
@@ -160,7 +160,7 @@ it("retains the input when native enqueueing fails", async () => {
   });
   await act(async () => { expect(await result.current.send({ text: "保留草稿", mentions: [] }, "", "")).toBe(false); });
   expect(result.current.queue).toEqual([]);
-  expect(onError).toHaveBeenCalledWith("Error: 无法保存待发消息");
+  expect(onError).toHaveBeenCalledWith("无法保存待发消息");
 });
 it("does not let a late enqueue response overwrite a newer queue event", async () => {
   const reply = deferred<NativeWorkbenchSnapshot>();

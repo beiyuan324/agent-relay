@@ -60,3 +60,18 @@ it("routes native workbench IPC through its adapter", () => {
   }
   expect(crossings).toEqual([]);
 });
+it("keeps shared UI and data types independent of native IPC and feature dialogs", () => {
+  const platformImports = new Set(["@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/plugin-clipboard-manager"]);
+  const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx"]);
+  const crossings: string[] = [];
+  for (const [file, source] of modules) {
+    walk(source, node => {
+      const path = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : undefined;
+      if (!path || !ts.isStringLiteralLike(path)) return;
+      const native = platformImports.has(path.text) && file !== "api.ts";
+      const feature = independent.has(file) && ["./Dialogs", "./api"].includes(path.text);
+      if (native || feature) crossings.push(`${file} → ${path.text}`);
+    });
+  }
+  expect(crossings).toEqual([]);
+});

@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from "react";
+import { message } from "./presentation";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { Copy, Minus, Square, X } from "lucide-react";
-import { desktop, message } from "./api";
+import { desktop } from "./api";
 
 type WindowAction = "minimize" | "maximize" | "close";
 
