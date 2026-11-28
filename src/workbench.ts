@@ -89,7 +89,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const previousDevice = useRef(device);
   const openEpoch = useRef(0);
   const processEpoch = useRef<Record<string, number>>({});
-  const liveTurns = useRef<Record<string, { status: string; sequence: number }>>({});
+  const liveTurns = useRef<Record<string, { id?: string; status: string; sequence: number }>>({});
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
   const term = search.trim();
@@ -436,7 +436,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
     if (value.method === "thread/status/changed" && p.status?.type === "active" && liveTurns.current[key]?.status !== "inProgress") delete liveTurns.current[key];
     if ((value.method === "turn/started" || value.method === "turn/completed") && (readCache(key) || getQueues()[key])) {
-      liveTurns.current[key] = { status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
+      liveTurns.current[key] = { id: p.turn?.id, status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
     }
     if (value.method === "thread/closed" && archiveFlags.current[key] !== true) {
       if (currentSessions.current.has(key)) updateSessions(next => {
@@ -629,14 +629,29 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         goalVersions.current[key] = goalVersion + 1;
         setGoal(key, method === "thread/goal/clear" ? null : result.goal ?? null);
       }
-      if (startsWork && result.turn?.id && (!liveTurns.current[key] || liveTurns.current[key].sequence <= startedSequence)) {
-        liveTurns.current[key] = { status: result.turn.status || "inProgress", sequence: startedSequence };
-        setCache(previous => {
-          const thread = previous[key]; if (!thread || (thread.turns || []).some((turn: Json) => turn.id === result.turn.id)) return previous;
-          return { ...previous, [key]: { ...thread, turns: [...(thread.turns || []), result.turn] } };
-        });
+      if (startsWork) {
+        const turn = result.turn;
+        const terminal = !!turn?.id && ["completed", "failed", "interrupted"].includes(turn.status);
+        const live = liveTurns.current[key];
+        if (turn?.id && (!live || live.sequence <= startedSequence || (terminal && live.id === turn.id && live.status === "inProgress"))) {
+          flushEvents();
+          liveTurns.current[key] = { id: turn.id, status: turn.status || "inProgress", sequence: Math.max(startedSequence, live?.sequence ?? 0) };
+          setCache(previous => {
+            const thread = previous[key];
+            if (!thread) return previous;
+            const turns: Json[] = thread.turns || [];
+            const index = turns.findIndex(row => row.id === turn.id);
+            if (index < 0) return { ...previous, [key]: { ...thread, turns: [...turns, turn] } };
+            if (!terminal || turns[index].status !== "inProgress") return previous;
+            const running = turns[index];
+            const finished = { ...running, ...turn, items: turn.items?.length ? turn.items : running.items };
+            const updatedTurns = [...turns];
+            updatedTurns[index] = finished;
+            return { ...previous, [key]: { ...thread, turns: updatedTurns } };
+          });
+        }
+        if (commandLocks.current[key] === operation) updateCommand(key, terminal ? undefined : { label, phase: "runningTurn" });
       }
-      if (startsWork && commandLocks.current[key] === operation) updateCommand(key, { label, phase: "runningTurn" });
       return result;
     } catch (error) {
       if (commandLocks.current[key] === operation) updateCommand(key);

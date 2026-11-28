@@ -366,6 +366,30 @@ it.each([false, true])("releases the compaction lock when its turn completes (be
   expect(result.current.commandBusy).toBeUndefined();
 });
 
+it.each([false, true])("releases the review lock on a terminal reply (start notification: %s)", async started => {
+  const reply = deferred(), original = rpc.getMockImplementation()!;
+  const turn = { id: "review", status: "failed", items: [] };
+  const item = { id: "reply", type: "agentMessage", text: "审查中" };
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "review/start") return reply.promise;
+    if (args[1] === "thread/turns/list") return { data: [] };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  let review!: Promise<Json>;
+  act(() => { review = result.current.runCommand("review/start", { target: { type: "uncommittedChanges" } }); });
+  if (started) act(() => {
+    result.current.event(event("turn/started", { threadId: "thread", turn: { ...turn, status: "inProgress" } }));
+    result.current.event(event("item/completed", { threadId: "thread", turnId: turn.id, item }));
+  });
+  await act(async () => { reply.resolve({ turn }); await review; });
+  expect(result.current.commandBusy).toBeUndefined();
+  expect(result.current.activeTurn).toBeUndefined();
+  expect(result.current.thread?.turns).toMatchObject([{ ...turn, items: started ? [item] : [] }]);
+});
+
 it("batches streamed deltas in receive order", async () => {
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();
