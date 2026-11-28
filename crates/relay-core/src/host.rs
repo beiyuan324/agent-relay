@@ -446,7 +446,6 @@ impl Host {
         if let Some(connection)=peer.connection.read().await.as_ref(){connection.ready.store(view.peer_approved,Ordering::Release);if connection.outgoing.try_send(Control::Trust{approved:true}).is_err(){connection.cancel.cancel();}}
         drop(view);
         self.publish(&peer).await;
-        self.publish_event(AppEvent::Persist);
         Ok(())
     }
     pub async fn remove(&self, id: &str) -> Result<()> {
@@ -455,7 +454,6 @@ impl Host {
             peer.cancel.cancel();
             self.publish_event(AppEvent::DeviceRemoved { id: id.into() });
         }
-        self.publish_event(AppEvent::Persist);
         Ok(())
     }
     pub async fn reconnect(self: &Arc<Self>, id: &str) -> Result<()> {
@@ -491,7 +489,6 @@ impl Host {
         if changed{self.codex.set_path(codex_path).await;}
         #[cfg(not(feature = "local-executor"))]
         let _ = changed;
-        self.publish_event(AppEvent::Persist);
         Ok(())
     }
     pub async fn share(&self,enabled:bool) {
@@ -503,7 +500,6 @@ impl Host {
                 if connection.outgoing.try_send(Control::Sharing{enabled}).is_err(){connection.cancel.cancel();}
             }
         }
-        self.publish_event(AppEvent::Persist);
     }
     pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
         self.events.subscribe()
@@ -645,6 +641,26 @@ mod tests {
         assert!(matches!(receiver.try_recv().unwrap(), AppEvent::Diagnostic { .. }));
         let AppEvent::Codex { message, .. } = receiver.try_recv().unwrap() else { panic!("预期收到 Codex 事件"); };
         assert_eq!(message["relaySequence"], 1);
+    }
+
+    #[tokio::test]
+    async fn explicit_settings_mutations_only_publish_device_changes() {
+        let host = Host::new(Settings::default());
+        let (mut config, _, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+        config.peer = Some(Identity::default());
+        let id = config.id.clone();
+        host.add(config, String::new()).await.unwrap();
+        let mut events = host.subscribe();
+
+        host.update_settings(String::new(), String::new(), "dark".into(), "执行电脑".into()).await.unwrap();
+        host.share(true).await;
+        assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+
+        host.approve(&id).await.unwrap();
+        assert!(matches!(events.try_recv(), Ok(AppEvent::Device { device }) if device.id == id && device.approved));
+        host.remove(&id).await.unwrap();
+        assert!(matches!(events.try_recv(), Ok(AppEvent::DeviceRemoved { id: removed }) if removed == id));
+        assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
     }
 
     #[tokio::test]

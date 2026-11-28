@@ -71,6 +71,7 @@ pub enum AppEvent {
     DeviceRemoved { id: String },
     Codex { device: String, message: Value },
     Diagnostic { message: String, #[serde(default, skip_serializing_if = "Option::is_none")] device: Option<String> },
+    // 握手从对端获得身份后，由应用层保存配对快照。
     Persist,
 }
 #[derive(Clone, Serialize, Deserialize)]
