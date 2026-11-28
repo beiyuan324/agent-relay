@@ -1,5 +1,5 @@
 import { ListOrdered, Loader2, Pencil, Play, RotateCcw, X } from "lucide-react";
-import type { QueuedMessage } from "./workbench";
+import type { QueuedMessage } from "./native-workbench";
 
 export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemove, onResume }: {
   items: QueuedMessage[];

@@ -30,10 +30,10 @@ export async function command<T>(name: string, args: Json = {}): Promise<T> {
 }
 export const call = <T = Json>(device: string, method: string, params: Json = {}) =>
   command<T>("codex_call", { device, method, params });
-export const subscribe = (handler: (event: RelayEvent) => void) =>
-  listen<RelayEvent>("relay:event", event => handler(event.payload));
-export const subscribeQueue = (handler: (state: Json) => void) => listen<Json>("relay:queue", event => handler(event.payload));
-export const subscribeResume = (handler: (target: Json) => void) => listen<Json>("relay:resume", event => handler(event.payload));
+export const subscribeEvent = <T>(name: string, handler: (payload: T) => void) =>
+  listen<T>(name, event => handler(event.payload));
+export const subscribe = (handler: (event: RelayEvent) => void) => subscribeEvent("relay:event", handler);
+export const subscribeResume = (handler: (target: Json) => void) => subscribeEvent("relay:resume", handler);
 export const mobileAction = <T = Json>(action: string, value: Json = {}) => command<T>("mobile_action", { action, value });
 export function message(error: unknown) { return error instanceof Error ? error.message : String(error); }
 export const stateLabels: Record<string, string> = {

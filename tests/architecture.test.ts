@@ -1,0 +1,62 @@
+// @vitest-environment node
+import { dirname, join, relative } from "node:path";
+import ts from "typescript";
+import { expect, it } from "vitest";
+
+const configPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists)!;
+const root = dirname(configPath);
+const config = ts.readConfigFile(configPath, ts.sys.readFile);
+const project = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
+const sourcePath = (file: string) => relative(join(root, "src"), file).replaceAll("\\", "/");
+const modules = project.fileNames.filter(file => !sourcePath(file).startsWith("../")).map(file => {
+  const source = ts.createSourceFile(file, ts.sys.readFile(file)!, ts.ScriptTarget.Latest, true);
+  return [sourcePath(file), source] as const;
+});
+
+function walk(node: ts.Node, visit: (node: ts.Node) => void) {
+  visit(node);
+  node.forEachChild(child => walk(child, visit));
+}
+
+it("keeps the frontend module graph acyclic", () => {
+  const dependencies = new Map(modules.map(([file]) => [file, new Set<string>()]));
+  const resolution = ts.createModuleResolutionCache(root, file => ts.sys.useCaseSensitiveFileNames ? file : file.toLowerCase(), project.options);
+  for (const [file, source] of modules) {
+    walk(source, node => {
+      const path = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
+        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
+      if (!path || !ts.isStringLiteralLike(path)) return;
+      const dependency = ts.resolveModuleName(path.text, source.fileName, project.options, ts.sys, resolution).resolvedModule;
+      if (!dependency) return;
+      const target = sourcePath(dependency.resolvedFileName);
+      if (dependencies.has(target)) dependencies.get(file)!.add(target);
+    });
+  }
+
+  const visited = new Set<string>();
+  const path = new Set<string>();
+  function visit(file: string) {
+    if (path.has(file)) throw new Error(`前端模块循环依赖：${[...path, file].join(" → ")}`);
+    if (visited.has(file)) return;
+    path.add(file);
+    for (const dependency of dependencies.get(file)!) visit(dependency);
+    path.delete(file);
+    visited.add(file);
+  }
+  for (const file of dependencies.keys()) visit(file);
+});
+
+it("routes native workbench IPC through its adapter", () => {
+  const workbenchIpc = new Set(["relay:queue", "workbench_snapshot", "save_draft", "queue_enqueue", "queue_remove", "queue_pause", "queue_resume"]);
+  const crossings: string[] = [];
+  for (const [file, source] of modules) {
+    if (file === "native-workbench.ts") continue;
+    walk(source, node => {
+      if (ts.isStringLiteralLike(node) && workbenchIpc.has(node.text)) {
+        const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+        crossings.push(`${file}:${line + 1} ${node.text}`);
+      }
+    });
+  }
+  expect(crossings).toEqual([]);
+});

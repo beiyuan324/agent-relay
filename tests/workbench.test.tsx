@@ -2,8 +2,23 @@ import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkbench } from "../src/workbench";
 import type { Json } from "../src/api";
-const { rpc, ipc, queueListeners } = vi.hoisted(() => ({ rpc: vi.fn(), ipc: vi.fn(), queueListeners: new Set<(snapshot: Json) => void>() }));
-vi.mock("../src/api", () => ({ call: rpc, command: ipc, native: true, subscribeQueue: async (handler: (snapshot: Json) => void) => { queueListeners.add(handler); return () => queueListeners.delete(handler); }, message: (error: unknown) => String(error) }));
+import type { NativeWorkbenchSnapshot, QueuedMessage } from "../src/native-workbench";
+const { rpc, ipc, queueListeners } = vi.hoisted(() => ({ rpc: vi.fn(), ipc: vi.fn(), queueListeners: new Set<(snapshot: NativeWorkbenchSnapshot) => void>() }));
+vi.mock("../src/api", () => ({
+  call: rpc, command: ipc, native: true, message: String,
+  subscribeEvent: async (name: string, handler: (snapshot: NativeWorkbenchSnapshot) => void) => {
+    expect(name).toBe("relay:queue");
+    queueListeners.add(handler);
+    return () => queueListeners.delete(handler);
+  },
+}));
+const emptySnapshot: NativeWorkbenchSnapshot = { revision: 0, queues: {}, created: {}, drafts: {}, draftThreads: {} };
+const queueKey = JSON.stringify(["local", "thread"]);
+const queuedItem: QueuedMessage = { id: "queued", draft: { text: "hello", mentions: [] }, input: [], model: "", effort: "", status: "queued" };
+const threadQueue = { device: "local", threadId: "thread", thread: { id: "thread" }, items: [queuedItem] };
+function publishQueue(fields: Partial<NativeWorkbenchSnapshot>) {
+  for (const listener of queueListeners) listener({ ...emptySnapshot, ...fields });
+}
 function deferred<T = Json>() {
   let resolve!: (value: T) => void;
   const promise = new Promise<T>(done => { resolve = done; });
@@ -17,7 +32,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   rpc.mockReset();
   queueListeners.clear(); ipc.mockReset();
-  ipc.mockResolvedValue({ revision: 0, queues: {}, created: {}, drafts: {} });
+  ipc.mockResolvedValue(emptySnapshot);
   rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId } };
     if (method === "thread/turns/list") return { data: [{ id: "turn", status: "inProgress", items: [] }], nextCursor: "older" };
@@ -110,11 +125,9 @@ it("delegates sending to native code and ignores an older queue revision", async
   await act(async () => { expect(await result.current.send({ text: "hello", mentions: [] }, "", "")).toBe(true); });
   expect(ipc.mock.calls.some(([method]) => method === "queue_enqueue")).toBe(true);
   expect(rpc.mock.calls.some(([, method]) => method === "turn/start")).toBe(false);
-  const key = JSON.stringify(["local", "thread"]);
-  const entry = { id: "queued", draft: { text: "hello", mentions: [] }, model: "", effort: "", status: "failed" };
   act(() => {
-    for (const handler of queueListeners) handler({ revision: 3, queues: { [key]: { items: [entry], paused: "提交结果未知" } }, created: {} });
-    for (const handler of queueListeners) handler({ revision: 2, queues: {}, created: {} });
+    publishQueue({ revision: 3, queues: { [queueKey]: { ...threadQueue, items: [{ ...queuedItem, status: "failed" }], paused: "提交结果未知" } } });
+    publishQueue({ revision: 2 });
   });
   expect(result.current.queue[0]?.status).toBe("failed");
   expect(result.current.queuePaused).toBe("提交结果未知");
@@ -123,9 +136,7 @@ it("projects native queue pauses without sending a second pause for execution ev
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();
   await act(async () => { await result.current.open("thread"); });
-  const key = JSON.stringify(["local", "thread"]);
-  const items = [{ id: "queued", draft: { text: "hello", mentions: [] }, model: "", effort: "", status: "queued" }];
-  act(() => { for (const handler of queueListeners) handler({ revision: 1, queues: { [key]: { items } }, created: {} }); });
+  act(() => { publishQueue({ revision: 1, queues: { [queueKey]: threadQueue } }); });
   act(() => {
     result.current.event(event("turn/completed", { threadId: "thread", turn: { id: "turn", status: "failed" } }));
     result.current.event(event("thread/closed", { threadId: "thread" }));
@@ -133,7 +144,7 @@ it("projects native queue pauses without sending a second pause for execution ev
   });
   expect(ipc.mock.calls.filter(([method]) => method === "queue_pause")).toEqual([]);
   expect(result.current.queuePaused).toBeUndefined();
-  act(() => { for (const handler of queueListeners) handler({ revision: 2, queues: { [key]: { items, paused: "原生队列已暂停" } }, created: {} }); });
+  act(() => { publishQueue({ revision: 2, queues: { [queueKey]: { ...threadQueue, paused: "原生队列已暂停" } } }); });
   expect(result.current.queuePaused).toBe("原生队列已暂停");
 });
 it("retains the input when native enqueueing fails", async () => {
@@ -143,11 +154,46 @@ it("retains the input when native enqueueing fails", async () => {
   await act(async () => { await result.current.open("thread"); });
   ipc.mockImplementation(async (method: string) => {
     if (method === "queue_enqueue") throw new Error("无法保存待发消息");
-    return { revision: 0, queues: {}, created: {}, drafts: {} };
+    return emptySnapshot;
   });
   await act(async () => { expect(await result.current.send({ text: "保留草稿", mentions: [] }, "", "")).toBe(false); });
   expect(result.current.queue).toEqual([]);
   expect(onError).toHaveBeenCalledWith("Error: 无法保存待发消息");
+});
+it("does not let a late enqueue response overwrite a newer queue event", async () => {
+  const reply = deferred<NativeWorkbenchSnapshot>();
+  ipc.mockImplementation(async (method: string) => method === "queue_enqueue" ? reply.promise : emptySnapshot);
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  await act(async () => {
+    const sending = result.current.send(queuedItem.draft, "", "");
+    expect(await result.current.send(queuedItem.draft, "", "")).toBe(false);
+    publishQueue({ revision: 2 });
+    reply.resolve({ ...emptySnapshot, revision: 1, queues: { [queueKey]: threadQueue } });
+    expect(await sending).toBe(true);
+  });
+  expect(result.current.queue).toEqual([]);
+  expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
+});
+it("restores the first draft snapshot and remaps the selected draft after native creation", async () => {
+  const draftKey = JSON.stringify(["local", "draft"]);
+  const draftThread = { id: "draft", cwd: "project", relayDraft: true, relayDraftId: "draft", relayHistoryPending: true };
+  ipc.mockResolvedValue({ ...emptySnapshot, drafts: { [draftKey]: queuedItem.draft }, draftThreads: { [draftKey]: draftThread } });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  expect(result.current.restoredDrafts?.[draftKey]).toEqual(queuedItem.draft);
+  await act(async () => { await result.current.open("draft"); });
+  expect(result.current.thread?.relayDraft).toBe(true);
+  const thread = { ...draftThread, id: "thread", relayDraft: false };
+  act(() => {
+    publishQueue({ revision: 2, created: { [draftKey]: { device: "local", from: "draft", thread, response: { model: "m" } } } });
+    publishQueue({ revision: 2 });
+  });
+  expect(result.current.selected).toBe("thread");
+  expect(result.current.thread?.relayDraftId).toBe("draft");
+  expect(result.current.permissions?.model).toBe("m");
+  expect(result.current.restoredDrafts?.[draftKey]).toEqual(queuedItem.draft);
 });
 it("merges queued deltas before completing a history read", async () => {
   const history = deferred();

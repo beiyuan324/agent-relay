@@ -1,23 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { call, command, native, subscribeQueue, message, type Json, type RelayEvent } from "./api";
-import { referenceInput, type ComposerDraft } from "./mentions";
+import { call, message, type Json, type RelayEvent } from "./api";
+import type { ComposerDraft } from "./mentions";
+import { useNativeWorkbench, type DraftWrite, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
 import { EMPTY_PROJECT_CATALOG, projectCatalog, type ProjectCatalog } from "./projects";
 import { deviceKey as keyOf, applyEvent, mergeLive, mergeApprovals, pruneCache, retainedBytes, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
 
-export interface QueuedMessage {
-  id: string;
-  draft: ComposerDraft;
-  model: string;
-  effort: string;
-  collaborationMode?: CollaborationMode;
-  serviceTier?: string;
-  status: "queued" | "sending" | "failed";
-  error?: string;
-}
-interface MessageQueue { items: QueuedMessage[]; paused?: string }
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
   const [threads, setThreads] = useState<Json[]>([]);
   const [archiveExpanded, setArchiveExpanded] = useState(false);
@@ -80,17 +70,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const archivedListEpoch = useRef(0);
   const openEpoch = useRef(0);
   const processEpoch = useRef<Record<string, number>>({});
-  const [queues, setQueues] = useState<Record<string, MessageQueue>>({});
-  const queued = useRef(queues);
+  const migrated = useRef(new Set<string>());
   const liveTurns = useRef<Record<string, { status: string; sequence: number }>>({});
   const connected = useRef<ReadonlySet<string>>(new Set());
   connected.current = availableDevices || new Set(available ? [device] : []);
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
-  const pauseQueue = useCallback((key: string, reason: string) => {
-    if (!queued.current[key]?.items.length) return;
-    void command("queue_pause", { key, reason }).catch(error => onErrorRef.current(message(error)));
-  }, []);
+  const { queues, restoredDrafts, getQueues, enqueue, remove, resume, pause: pauseQueue } = useNativeWorkbench(projectQueueSnapshot, onError);
 
   useEffect(() => {
     for (const key of resumed.current) {
@@ -106,11 +92,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       for (const [key, thread] of Object.entries(next)) {
         if (thread !== previous[key] || key === protectedKey) cacheAccess.current.set(key, ++accessClock.current);
       }
-      const protectedKeys = new Set(Object.keys(queued.current));
+      const protectedKeys = new Set(Object.keys(getQueues()));
       if (protectedKey) protectedKeys.add(protectedKey);
       return pruneCache(next, protectedKeys, cacheAccess.current);
     });
-  }, []);
+  }, [getQueues]);
 
   const flushEvents = useCallback(() => {
     if (scheduled.current) {
@@ -505,7 +491,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       return;
     }
     if (value.method === "thread/status/changed" && p.status?.type === "active" && liveTurns.current[key]?.status !== "inProgress") delete liveTurns.current[key];
-    if ((value.method === "turn/started" || value.method === "turn/completed") && (cached.current[key] || queued.current[key])) {
+    if ((value.method === "turn/started" || value.method === "turn/completed") && (cached.current[key] || getQueues()[key])) {
       liveTurns.current[key] = { status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
     }
     if (value.method === "thread/closed") resumed.current.delete(key);
@@ -536,7 +522,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         timer: window.setTimeout(flushEvents, 100),
       };
     }
-  }, [applyArchiveState, flushEvents, materializeThread, recordApproval, setCache, updateCommand]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, recordApproval, setCache, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -546,8 +532,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (newThreads.current[key]?.relayHistoryPending === true) return "发送首条消息后可归档";
     if (selected === thread.id && opening) return "正在读取会话";
     if (commandLocks.current[key]) return commandLocks.current[key];
-    if (queued.current[key]?.items.some(item => item.status === "sending")) return "正在发送消息";
-    if (queued.current[key]?.items.length) return "请先处理此会话的待发消息";
+    const queue = getQueues()[key];
+    if (queue?.items.some(item => item.status === "sending")) return "正在发送消息";
+    if (queue?.items.length) return "请先处理此会话的待发消息";
     if (current.status?.type === "active" || (current.turns || []).some((turn: Json) => turn.status === "inProgress")) return "请等待当前任务结束后归档";
     if ((requests[device] || []).some(request => request.params?.threadId === thread.id)) return "请先处理此会话的待办审批";
     return "";
@@ -577,7 +564,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const create = async (cwd: string, model: string, expectedDevice: string, projectId?: string) => {
     const target = active.current.device;
     if (target !== expectedDevice || !active.current.available) throw new Error("执行电脑已切换或离线，请重新选择设备后新建会话");
-    if (Object.values(queued.current).some(queue => queue.items.some(item => item.status === "sending"))) {
+    if (Object.values(getQueues()).some(queue => queue.items.some(item => item.status === "sending"))) {
       throw new Error("正在发送消息，请稍候");
     }
     const existing = Object.entries(newThreads.current).find(([key, thread]) =>
@@ -596,21 +583,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     setPermissions({ model });
     setSessions(previous => ({ ...previous, [key]: { ready: true } }));
   };
-  const queueRevision = useRef(-1);
-  const restored = useRef(false);
-  const migrated = useRef(new Set<string>());
-  const [restoredDrafts, setRestoredDrafts] = useState<Record<string, ComposerDraft> | null>(null);
-  const applyQueueSnapshot = useCallback((snapshot: Json) => {
-    if (snapshot.revision < queueRevision.current) return;
-    queueRevision.current = snapshot.revision;
-    queued.current = snapshot.queues || {};
-    setQueues(queued.current);
-    if (!restored.current) {
-      restored.current = true; setRestoredDrafts(snapshot.drafts || {});
-      const draftThreads: Record<string, Json> = { ...snapshot.draftThreads };
-      for (const [key, queue] of Object.entries(snapshot.queues || {})) {
-        const thread = (queue as Json).thread;
-        if (thread?.relayDraft) draftThreads[key] = thread;
+  function projectQueueSnapshot(snapshot: NativeWorkbenchSnapshot, first: boolean) {
+    if (first) {
+      const draftThreads = { ...snapshot.draftThreads };
+      for (const [key, queue] of Object.entries(snapshot.queues)) {
+        if (queue.thread.relayDraft) draftThreads[key] = queue.thread;
       }
       const pending = Object.entries(draftThreads).filter(([, thread]) => thread.relayDraft);
       for (const [key, thread] of pending) newThreads.current[key] = thread;
@@ -619,9 +596,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setListRevision(previous => previous + 1);
       }
     }
-    for (const [draftKey, value] of Object.entries(snapshot.created || {})) {
-      const created = value as Json, target = created.device as string;
-      const id = created.thread.id as string, key = keyOf(target, id);
+    for (const [draftKey, created] of Object.entries(snapshot.created)) {
+      const target = created.device, id = created.thread.id, key = keyOf(target, id);
       createdIds.current[draftKey] = id;
       if (migrated.current.has(draftKey)) {
         if (created.thread.relayHistoryPending === false) materializeThread(target, id);
@@ -644,40 +620,16 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setSessions(previous => { const next = { ...previous, [key]: { ready: true } }; delete next[draftKey]; return next; });
       if (thread.relayHistoryPending === false && target === active.current.device) setListRevision(previous => previous + 1);
     }
-  }, [setCache]);
-  const applyQueueRef = useRef(applyQueueSnapshot); applyQueueRef.current = applyQueueSnapshot;
-  useEffect(() => {
-    if (!native) return;
-    let stopped = false;
-    let dispose: (() => void) | undefined;
-    const refresh = () => { void command<Json>("workbench_snapshot").then(snapshot => { if (!stopped) applyQueueRef.current(snapshot); }).catch(error => { if (!stopped) onErrorRef.current(message(error)); }); };
-    void subscribeQueue(snapshot => { if (!stopped) applyQueueRef.current(snapshot); }).then(unlisten => {
-      if (stopped) unlisten(); else { dispose = unlisten; refresh(); }
-    }).catch(error => onErrorRef.current(message(error)));
-    const visible = () => { if (document.visibilityState === "visible") refresh(); };
-    window.addEventListener("focus", refresh); document.addEventListener("visibilitychange", visible);
-    return () => { stopped = true; dispose?.(); window.removeEventListener("focus", refresh); document.removeEventListener("visibilitychange", visible); };
-  }, []);
-  const pendingEnqueues = useRef(new Set<string>());
-  const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftWrite?: { before: Promise<void>; transition: { key: string; expected: ComposerDraft; next: ComposerDraft } }): Promise<boolean> => {
+  }
+  const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftWrite?: DraftWrite): Promise<boolean> => {
     const { device: target, selected: id, available } = active.current;
     if (!id || !available || !resumed.current.has(keyOf(target, id)) || archiveFlags.current[keyOf(target, id)] === true || archiveMutations.current.has(keyOf(target, id)) || !draft.text.trim()) return false;
     const key = keyOf(target, id);
     if (commandLocks.current[key]) { onErrorRef.current(commandLocks.current[key]); return false; }
     if (collaborationMode && !model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
     const source = cached.current[key];
-    const draftKey = keyOf(target, source.relayDraftId || id);
-    if (pendingEnqueues.current.has(draftKey)) return false;
-    pendingEnqueues.current.add(draftKey);
-    try {
-      const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
-      if (draftWrite) await draftWrite.before;
-      const snapshot = await command<Json>("queue_enqueue", { device: target, thread, draft: draftWrite?.transition, item: {
-        id: crypto.randomUUID(), draft, input: referenceInput(draft), model, effort, collaborationMode, serviceTier, status: "queued",
-      } });
-      applyQueueSnapshot(snapshot); return true;
-    } catch (error) { onErrorRef.current(message(error)); return false; }
-    finally { pendingEnqueues.current.delete(draftKey); }
+    const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
+    return enqueue(target, thread, { draft, model, effort, collaborationMode, serviceTier }, draftWrite);
   };
 
   const runCommand = async (method: string, params: Json = {}, expected = { device, id: selected }): Promise<Json> => {
@@ -687,7 +639,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!thread || thread.relayDraft || thread.relayArchived) throw new Error("发送首条消息并接续会话后可执行此命令");
     if (commandLocks.current[key]) throw new Error(commandLocks.current[key]);
     const startsWork = method === "thread/compact/start" || method === "review/start";
-    if ((startsWork || method === "thread/fork") && (queued.current[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
+    if ((startsWork || method === "thread/fork") && (getQueues()[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
     if (startsWork && (requests[target] || []).some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
     const operation = crypto.randomUUID();
@@ -742,18 +694,15 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     setCache(previous => ({ ...previous, [key]: { ...previous[key], relayServiceTier: tier } }));
   };
 
-  const removeQueued = async (id: string, restore?: { key: string; before: Promise<void> }): Promise<QueuedMessage | undefined> => {
-    const current = active.current;
-    if (!current.selected) return;
-    try {
-      if (restore) await restore.before;
-      return await command<QueuedMessage>("queue_remove", { key: keyOf(current.device, current.selected), id, restoreDraft: restore?.key });
-    } catch (error) { onErrorRef.current(message(error)); }
+  const removeQueued = async (id: string, restore?: { key: string; before: Promise<void> }) => {
+    const { device, selected } = active.current;
+    if (!selected) return;
+    return remove(keyOf(device, selected), id, restore);
   };
   const resumeQueue = (retryId?: string) => {
     const current = active.current;
     if (!current.selected || !current.available || !resumed.current.has(keyOf(current.device, current.selected))) return;
-    void command("queue_resume", { key: keyOf(current.device, current.selected), retry: retryId || null }).catch(error => onErrorRef.current(message(error)));
+    resume(keyOf(current.device, current.selected), retryId);
   };
   const thread = selected ? cache[keyOf(device, selected)] : undefined;
   const session = selected ? sessions[keyOf(device, selected)] : undefined;

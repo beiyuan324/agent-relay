@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, Archive, ArchiveRestore, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, CircleHelp, FileCode2, Folder, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, X } from "lucide-react";
 import { android, call, command, mobileAction, native, subscribeResume, message, stateLabels, subscribe, title, when, type Device, type Json, type Snapshot } from "./api";
 import { useWorkbench } from "./workbench";
+import { saveDraft } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
 import { deviceKey as projectKey } from "./workbench-state";
 import { updateProgress, useUpdates } from "./updates";
@@ -233,7 +234,7 @@ export default function App() {
       if (savedDrafts.current.get(draftKey) === value) continue;
       savedDrafts.current.set(draftKey, value);
       const thread = draftKey === key && workbench.thread?.relayDraft ? workbench.thread : null;
-      draftSaves.current = draftSaves.current.then(() => command<void>("save_draft", { key: draftKey, draft: value, thread })).catch(error => {
+      draftSaves.current = draftSaves.current.then(() => saveDraft(draftKey, value, thread)).catch(error => {
         savedDrafts.current.delete(draftKey); setError(message(error));
       });
     }

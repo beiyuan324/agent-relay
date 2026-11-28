@@ -26,7 +26,7 @@ flowchart LR
 | 模块 | 入口和所有权 | 直接依赖与改动边界 |
 | --- | --- | --- |
 | 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | 设备与设置来自 Tauri。导航选择和布局偏好在 WebView。避免把原生副作用下放给呈现组件。 |
-| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `workbench-state.ts` 执行缓存裁剪、历史与流式数据合并。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
+| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `workbench-state.ts` 执行缓存裁剪、历史与流式数据合并。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期、快照版本和重复提交抑制。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
 | 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |
 | Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
 | 工作区内核 | `workbench::Workbench` 接收队列和草稿命令，发布带 revision 的快照 | 依赖 `Host` 获取执行事件和下发请求。负责顺序、确认、暂停、持久化和草稿会话迁移。 |
