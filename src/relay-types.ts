@@ -1,4 +1,10 @@
 export type Json = Record<string, any>;
+export type CollaborationMode = "default" | "plan";
+export interface ComposerModelChoice { model: string; effort: string }
+export interface MessageOptions extends ComposerModelChoice {
+  collaborationMode?: CollaborationMode;
+  serviceTier?: string;
+}
 export interface Identity { id: string; name: string; platform: string }
 export interface Device {
   id: string; peer: Identity | null; mode: "lan" | "relay"; endpoint: string;

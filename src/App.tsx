@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Activity, AlertCircle, Archive, ArchiveRestore, ArrowLeft, ArrowUp, ChevronDown, ChevronRight, CircleHelp, FileCode2, Folder, Laptop, Loader2, Monitor, MoreHorizontal, PanelLeftClose, PanelLeftOpen, Plus, RefreshCw, Search, Settings2, ShieldCheck, Square, X } from "lucide-react";
 import { android, call, command, copyText, mobileAction, native, subscribeEvent } from "./api";
-import type { Json } from "./relay-types";
+import type { CollaborationMode, Json } from "./relay-types";
 import { useNativeSnapshot, type RelayDisplayError } from "./native-snapshot";
 import { deviceStateLabel, relativeTime, threadTitle, message } from "./presentation";
 import { useWorkbench } from "./workbench";
@@ -14,9 +14,9 @@ import { MentionComposer } from "./MentionComposer";
 import { MessageQueue } from "./MessageQueue";
 import { ContextUsage } from "./ContextUsage";
 import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./mentions";
-import { useComposerModel } from "./composer-model";
+import { resolveComposerModel } from "./composer-model";
 import { readSkillCatalog } from "./skill-catalog";
-import { SLASH_COMMANDS, expandPrompt, parseSlash, type CollaborationMode, type SlashCommand } from "./slash-commands";
+import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
 import { Inspector, Transcript } from "./Transcript";
@@ -250,7 +250,7 @@ export default function App() {
   const cwd = workbench.thread?.cwd || "";
   const draftContext = useMemo(() => ({ key, draft: draftState, cwd }), [key, draftState, cwd]);
   const activeDraft = useRef(draftContext); activeDraft.current = draftContext;
-  const canCompose = editingQueue === null && available && workbench.ready && !workbench.commandBusy && !workbench.opening && !workbench.thread?.relayArchived && !workbench.isArchiveBusy(workbench.selected || "") && workbench.environment?.installed !== false && !signedOut;
+  const canCompose = editingQueue !== key && available && workbench.ready && !workbench.commandBusy && !workbench.opening && !workbench.thread?.relayArchived && !workbench.isArchiveBusy(workbench.selected || "") && workbench.environment?.installed !== false && !signedOut;
   useEffect(() => {
     if (!available) return;
     let stopped = false;
@@ -269,11 +269,14 @@ export default function App() {
     return () => { stopped = true; };
   }, [deviceId, available]);
   const planPreset = modeCatalog.device === deviceId ? modeCatalog.modes.find(mode => mode.mode === "plan") : undefined;
-  const { model, effort, modelLabel, effortLabel, modelOptions, effortOptions, fastTierId, serviceTier, selectModel, selectEffort, restoreModel, modelForTurn } =
-    useComposerModel({ scope: key, models: workbench.models, settings: workbench.permissions, planModel: planPreset?.model, serviceTier: workbench.serviceTier });
+  const { model, effort, modelLabel, effortLabel, modelOptions, effortOptions, fastTierId, serviceTier, selectModel, selectEffort, modelForTurn } = resolveComposerModel({
+    choice: workbench.modelChoice, models: workbench.models, settings: workbench.permissions,
+    planModel: planPreset?.model, serviceTier: workbench.serviceTier,
+    onChoice: modelChoice => workbench.chooseComposerOptions({ modelChoice }),
+  });
   useEffect(() => {
-    if (serviceTier === "default" && workbench.serviceTier !== serviceTier) workbench.setServiceTier(serviceTier);
-  }, [serviceTier, workbench.serviceTier]);
+    if (serviceTier === "default" && workbench.serviceTier !== serviceTier) workbench.chooseComposerOptions({ serviceTier });
+  }, [key, serviceTier, workbench.serviceTier]);
   const persisted = !!workbench.selected && !workbench.thread?.relayHistoryPending && !workbench.thread?.relayDraft;
   const occupied = !!workbench.activeTurn || workbench.sending || !!workbench.queue.length || workbench.thread?.status?.type === "active";
   const commands = useMemo(() => [...SLASH_COMMANDS, ...(promptCatalog.device === deviceId ? promptCatalog.commands : [])].map(command => {
@@ -298,7 +301,7 @@ export default function App() {
     });
   const togglePlan = () => {
     if (!planPreset && workbench.mode !== "plan") { setError("执行电脑未提供计划模式，请等待模式目录加载或升级 Codex。"); return; }
-    workbench.setMode(workbench.mode === "plan" ? "default" : "plan");
+    workbench.chooseComposerOptions({ collaborationMode: workbench.mode === "plan" ? "default" : "plan" });
     composer.current?.focus();
   };
   const executeSlash = async (command: SlashCommand, preserveDraft = false) => {
@@ -325,7 +328,7 @@ export default function App() {
           if (!await sendMessage(editDraft(sent, argument), next, {
             draftChange: { expected: sent, next: EMPTY_DRAFT }, applyModeOnAccept: true,
           })) return;
-        } else workbench.setMode(next);
+        } else workbench.chooseComposerOptions({ collaborationMode: next });
         consume(); return;
       }
       if (command.id === "model" && argument) {
@@ -338,7 +341,7 @@ export default function App() {
       }
       if (command.id === "fast") {
         if (argument && !["on", "off"].includes(argument)) throw new Error("用法：/fast [on|off]");
-        workbench.setServiceTier(argument === "off" || (!argument && serviceTier === fastTierId) ? "default" : fastTierId!);
+        workbench.chooseComposerOptions({ serviceTier: argument === "off" || (!argument && serviceTier === fastTierId) ? "default" : fastTierId! });
         consume(); return;
       }
       if (command.id === "skills" || command.id === "apps") { consume(editDraft(sent, (command.id === "skills" ? "$" : "@") + argument + (preserved?.text ? " " + preserved.text : ""))); window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(1 + argument.length, 1 + argument.length); }); return; }
@@ -442,15 +445,16 @@ export default function App() {
     editingQueueRef.current = key;
     setEditingQueue(key);
     try {
-      const item = await workbench.removeQueued(id, android ? key : undefined);
-      if (!item) return;
-      if (android) savedDrafts.current.set(key, item.draft);
-      setDrafts(previous => ({ ...previous, [key]: item.draft }));
+      const restored = await workbench.restoreQueued(id, android);
+      if (!restored) return;
+      if (android) savedDrafts.current.set(key, restored);
+      setDrafts(previous => ({ ...previous, [key]: restored }));
       if (activeDraft.current.key !== key) return;
-      restoreModel(item);
-      workbench.setMode(item.collaborationMode ?? null);
-      if (item.serviceTier || workbench.serviceTier) workbench.setServiceTier(item.serviceTier || "default");
-      window.requestAnimationFrame(() => { if (activeDraft.current.key === key) { composer.current?.focus(); composer.current?.setSelectionRange(item.draft.text.length, item.draft.text.length); } });
+      window.requestAnimationFrame(() => {
+        if (activeDraft.current.key !== key || activeDraft.current.draft !== restored) return;
+        composer.current?.focus();
+        composer.current?.setSelectionRange(restored.text.length, restored.text.length);
+      });
     } finally {
       editingQueueRef.current = null;
       setEditingQueue(null);

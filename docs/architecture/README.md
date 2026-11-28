@@ -48,7 +48,7 @@ flowchart LR
 | 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex，Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列发送前读取执行端待办，并合并读取期间的审批变动。 |
 | 会话在当前工作台的接续状态 | `src/workbench.ts` 按设备和会话持有就绪状态与读取错误 | 界面和命令读取同一份状态。关闭、进程退出、归档、断连与缓存淘汰统一使对应的接续结果失效。 |
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
-| 正在编辑的草稿、文本选择和发送参数 | WebView Composer。`composer-model.ts` 统一解释模型目录及当前会话的选择。 | Android 草稿保存、入队和移回编辑由 `native-workbench.ts` 排序。Rust 原子保存可恢复的草稿正文和临时会话预览，并按入队时的预期内容决定是否消费旧稿。 |
+| 正在编辑的草稿和发送选项 | `App` 按草稿标识保存正文与引用，`workbench.ts` 按同一标识保存编辑期间的发送选项。 | `composer-model.ts` 解释模型目录和工作台选项。Android 草稿保存、入队和移回编辑由 `native-workbench.ts` 排序。Rust 原子保存可恢复的草稿正文和临时会话预览，并按入队时的预期内容决定是否消费旧稿。 |
 | 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好。根界面向 Composer 传入当前布局。原生系统负责窗口、输入法、通知及更新安装。 |
 | Android 后台连接 | `RelayNative` 的后台开关与 Android 服务生命周期 | Activity 提交界面可见性，Rust 运行时提供已恢复的配对状态。服务前台通知和系统权限由 Android 管理。 |
 | 运行时诊断 | Tauri 维护带编号的最近 100 条诊断，实时提示保留设备归属 | `relay:event` 和应用快照提供同一份诊断投影，WebView 按编号接收。启动阶段及开发者日志由系统记录。 |

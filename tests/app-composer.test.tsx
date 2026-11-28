@@ -99,6 +99,10 @@ it("keeps a manual choice across refresh and uses the next thread's settings on 
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "乙会话" })); });
   expect(modelSelect().value).toBe("alpha");
   expect(effortSelect().value).toBe("medium");
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "甲会话" })); });
+  expect(modelSelect().value).toBe("beta");
+  expect(effortSelect().value).toBe("medium");
 });
 
 it("restores a queued host-default choice when moving the message back to editing", async () => {
@@ -116,13 +120,52 @@ it("restores a queued host-default choice when moving the message back to editin
   const read = rpc.getMockImplementation()!;
   rpc.mockImplementation(async (...args) => {
     const response = await read(...args);
-    return args[1] === "thread/resume" ? { ...response, collaborationMode: { mode: "plan" } } : response;
+    return args[1] === "thread/resume" ? { ...response, collaborationMode: { mode: "plan" }, serviceTier: "fast" } : response;
   });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新会话" })); });
   expect(rpc.mock.calls.filter(([, method]) => method === "thread/resume")).toHaveLength(2);
   const restored = await enqueueDraft(draft.text);
   expect(restored).toMatchObject({ model: "", effort: "" });
   expect(restored.collaborationMode).toBeUndefined();
+  expect(restored.serviceTier).toBeUndefined();
+});
+
+it("restores queued text and sending options to the source composer after navigation", async () => {
+  const item: QueuedMessage = {
+    id: "queued", draft: { text: "之前排队的计划", mentions: [] }, input: [],
+    model: "beta", effort: "medium", collaborationMode: "plan", serviceTier: "default", status: "queued",
+  };
+  const queueKey = '["local","first"]';
+  const snapshotWithItem = { ...workbench, queues: { [queueKey]: { device: "local", threadId: "first", thread: threads[0], items: [item] } } };
+  let finish!: (item: QueuedMessage) => void;
+  const pending = new Promise<QueuedMessage>(resolve => { finish = resolve; });
+  const original = ipc.getMockImplementation()!;
+  ipc.mockImplementation((...args) => args[0] === "workbench_snapshot" ? Promise.resolve(snapshotWithItem) : args[0] === "queue_remove" ? pending : original(...args));
+  await openFirstThread();
+  await enqueueDraft("/fast on");
+  expect(screen.getByText("Fast")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "编辑第 1 条待发消息" }));
+  expect(ipc.mock.calls).toContainEqual(["queue_remove", { key: queueKey, id: item.id, restoreDraft: undefined }]);
+  expect(composer().readOnly).toBe(true);
+
+  const other = screen.getByRole("button", { name: "乙会话" });
+  await act(async () => { fireEvent.click(other); });
+  fireEvent.change(composer(), { target: { value: "乙会话草稿" } });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "发送消息" }).disabled).toBe(false);
+  other.focus();
+  await act(async () => { finish(item); await vi.advanceTimersByTimeAsync(20); });
+  expect(composer().value).toBe("乙会话草稿");
+  expect(document.activeElement).toBe(other);
+  expect(modelSelect().value).toBe("alpha");
+  expect(screen.getByRole("button", { name: "默认模式" })).toBeTruthy();
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "甲会话" })); });
+  expect(composer().value).toBe(item.draft.text);
+  expect(modelSelect().value).toBe("beta");
+  expect(effortSelect().value).toBe("medium");
+  expect(screen.getByRole("button", { name: "计划模式" })).toBeTruthy();
+  expect(screen.queryByText("Fast")).toBeNull();
+  expect(await enqueueDraft(item.draft.text)).toMatchObject({ model: "beta", effort: "medium", collaborationMode: "plan", serviceTier: "default" });
 });
 
 it("uses the same options for slash commands and the composer", async () => {

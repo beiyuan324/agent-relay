@@ -100,7 +100,7 @@ it("keeps catalog and thread list RPC in their adapters", () => {
 });
 it("keeps shared UI and data types independent of native IPC and feature dialogs", () => {
   const platformImports = new Set(["@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/plugin-clipboard-manager"]);
-  const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx"]);
+  const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx", "composer-model.ts"]);
   const crossings: string[] = [];
   for (const [file, source] of modules) {
     walk(source, node => {
@@ -108,7 +108,8 @@ it("keeps shared UI and data types independent of native IPC and feature dialogs
       if (!path || !ts.isStringLiteralLike(path)) return;
       const native = platformImports.has(path.text) && file !== "api.ts";
       const feature = independent.has(file) && ["./Dialogs", "./api"].includes(path.text);
-      if (native || feature) crossings.push(`${file} → ${path.text}`);
+      const modelState = file === "composer-model.ts" && ["react", "./workbench", "./native-workbench"].includes(path.text);
+      if (native || feature || modelState) crossings.push(`${file} → ${path.text}`);
     });
   }
   expect(crossings).toEqual([]);

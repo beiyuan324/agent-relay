@@ -372,6 +372,24 @@ it("applies the accepted plan mode after the source draft becomes a real thread"
   expect(result.current.collaborationMode).toBe("plan");
   expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
 });
+it("inherits mode and service tier on fork without copying an explicit model choice", async () => {
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/resume") return { thread: { id: params.threadId }, serviceTier: "default" };
+    if (method === "thread/fork") return { thread: { id: "forked" } };
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  act(() => { result.current.chooseComposerOptions({ collaborationMode: "plan", serviceTier: "fast", modelChoice: { model: "m", effort: "high" } }); });
+  await act(async () => { await result.current.runCommand("thread/fork"); });
+
+  expect(result.current.selected).toBe("forked");
+  expect(result.current.collaborationMode).toBe("plan");
+  expect(result.current.serviceTier).toBe("fast");
+  expect(result.current.modelChoice).toBeUndefined();
+});
+
 it("orders draft saves, enqueue transitions and queue restores even after a failed save", async () => {
   const firstSave = deferred<void>();
   const enqueueReply = deferred<NativeWorkbenchSnapshot>();
@@ -392,12 +410,12 @@ it("orders draft saves, enqueue transitions and queue restores even after a fail
 
   let saved!: Promise<unknown>;
   let sent!: Promise<boolean>;
-  let restored!: ReturnType<typeof result.current.removeQueued>;
+  let restored!: ReturnType<typeof result.current.restoreQueued>;
   let updated!: Promise<void>;
   await act(async () => {
     saved = result.current.saveDraft(queueKey, queuedItem.draft, null).catch(error => error);
     sent = result.current.send(queuedItem.draft, { model: "", effort: "", draftTransition: transition });
-    restored = result.current.removeQueued(queuedItem.id, queueKey);
+    restored = result.current.restoreQueued(queuedItem.id, true);
     updated = result.current.saveDraft(queueKey, next, null);
   });
   expect(ipc.mock.calls.map(([method]) => method)).toEqual(["save_draft"]);
@@ -409,7 +427,7 @@ it("orders draft saves, enqueue transitions and queue restores even after a fail
   await act(async () => { enqueueReply.resolve(emptySnapshot); expect(await sent).toBe(true); });
   expect(ipc.mock.lastCall).toEqual(["queue_remove", { key: queueKey, id: queuedItem.id, restoreDraft: queueKey }]);
 
-  await act(async () => { restoreReply.resolve(queuedItem); expect(await restored).toBe(queuedItem); await updated; });
+  await act(async () => { restoreReply.resolve(queuedItem); expect(await restored).toBe(queuedItem.draft); await updated; });
   expect(ipc.mock.calls.map(([method]) => method)).toEqual(["save_draft", "queue_enqueue", "queue_remove", "save_draft"]);
 });
 

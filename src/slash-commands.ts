@@ -1,6 +1,5 @@
 import type { ComposerDraft } from "./mentions";
 
-export type CollaborationMode = "default" | "plan";
 export interface SlashCommand {
   id: string;
   label: string;

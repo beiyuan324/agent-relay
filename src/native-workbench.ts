@@ -1,16 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { message } from "./presentation";
 import { command, native, subscribeEvent } from "./api";
-import type { Json } from "./relay-types";
+import type { Json, MessageOptions } from "./relay-types";
 import { referenceInput, type ComposerDraft } from "./mentions";
-import type { CollaborationMode } from "./slash-commands";
-
-export interface MessageOptions {
-  model: string;
-  effort: string;
-  collaborationMode?: CollaborationMode;
-  serviceTier?: string;
-}
 
 export interface QueuedMessage extends MessageOptions {
   id: string;
