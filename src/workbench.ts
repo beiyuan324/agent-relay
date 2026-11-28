@@ -5,7 +5,8 @@ import { useNativeWorkbench, type DraftWrite, type NativeWorkbenchSnapshot } fro
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
 import { EMPTY_PROJECT_CATALOG, projectCatalog, type ProjectCatalog } from "./projects";
-import { deviceKey as keyOf, applyEvent, mergeLive, mergeApprovals, pruneCache, retainedBytes, type ApprovalUpdate } from "./workbench-state";
+import { useConversationCache } from "./conversation-cache";
+import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
@@ -21,10 +22,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const archiveFlags = useRef<Record<string, boolean>>({});
   const [listRevision, setListRevision] = useState(0);
   const [selected, setSelected] = useState<string | null>(null);
-  const [cache, updateCache] = useState<Record<string, Json>>({});
-  const cached = useRef(cache); cached.current = cache;
-  const cacheAccess = useRef(new Map<string, number>());
-  const accessClock = useRef(0);
   const [sessions, setSessions] = useState<Record<string, { ready: boolean; resumeError?: string; historyError?: string }>>({});
   const resumed = useRef(new Set<string>());
   const newThreads = useRef<Record<string, Json>>({});
@@ -58,11 +55,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const refreshTargets = useRef(new Set<string>());
   const active = useRef({ device, selected, available, archiveExpanded });
   active.current = { device, selected, available, archiveExpanded };
-  const events = useRef<Record<string, { turns: Record<string, number> }>>({});
   const approvalUpdates = useRef<Record<string, Map<string, ApprovalUpdate>>>({});
-  const pendingEvents = useRef<{ key: string; id: string; value: Json; receivedAt: number }[]>([]);
-  const pendingBytes = useRef(0);
-  const scheduled = useRef<{ frame: number; timer: number } | null>(null);
   const sequence = useRef(0);
   const selection = useRef<Record<string, { id: string; archived: boolean }>>({});
   const listDevice = useRef(device);
@@ -77,70 +70,30 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
   const { queues, restoredDrafts, getQueues, enqueue, remove, resume, pause: pauseQueue } = useNativeWorkbench(projectQueueSnapshot, onError);
+  const { threads: cache, read: readCache, update: setCache, receive: receiveEvent, flush: flushEvents, checkpoint, turnsSince } = useConversationCache({
+    selectedKey: () => {
+      const { device, selected } = active.current;
+      return selected ? keyOf(device, selected) : null;
+    },
+    queuedKeys: () => Object.keys(getQueues()),
+    onEvicted: keys => {
+      const evicted = new Set(keys);
+      for (const key of evicted) {
+        resumed.current.delete(key);
+        delete liveTurns.current[key];
+      }
+      setSessions(previous => {
+        const entries = Object.entries(previous).filter(([key]) => !evicted.has(key));
+        return entries.length === Object.keys(previous).length ? previous : Object.fromEntries(entries);
+      });
+    },
+  });
 
   useEffect(() => {
     for (const key of resumed.current) {
       if (!connected.current.has(JSON.parse(key)[0])) resumed.current.delete(key);
     }
   }, [availableDevices, device, available]);
-
-  const setCache = useCallback((update: (previous: Record<string, Json>) => Record<string, Json>) => {
-    updateCache(previous => {
-      const next = update(previous);
-      const { device, selected } = active.current;
-      const protectedKey = selected ? keyOf(device, selected) : null;
-      for (const [key, thread] of Object.entries(next)) {
-        if (thread !== previous[key] || key === protectedKey) cacheAccess.current.set(key, ++accessClock.current);
-      }
-      const protectedKeys = new Set(Object.keys(getQueues()));
-      if (protectedKey) protectedKeys.add(protectedKey);
-      return pruneCache(next, protectedKeys, cacheAccess.current);
-    });
-  }, [getQueues]);
-
-  const flushEvents = useCallback(() => {
-    if (scheduled.current) {
-      window.cancelAnimationFrame(scheduled.current.frame);
-      window.clearTimeout(scheduled.current.timer);
-      scheduled.current = null;
-    }
-    const batch = pendingEvents.current;
-    pendingEvents.current = [];
-    pendingBytes.current = 0;
-    if (!batch.length) return;
-    setCache(previous => {
-      const next = { ...previous };
-      for (const { key, id, value, receivedAt } of batch) {
-        if (!next[key] && key !== keyOf(active.current.device, active.current.selected || "")) continue;
-        next[key] = applyEvent(next[key] || { id, turns: [] }, value, receivedAt);
-      }
-      return next;
-    });
-  }, [setCache]);
-
-  useEffect(() => () => {
-    if (scheduled.current) {
-      window.cancelAnimationFrame(scheduled.current.frame);
-      window.clearTimeout(scheduled.current.timer);
-      scheduled.current = null;
-    }
-    pendingEvents.current = [];
-    pendingBytes.current = 0;
-  }, []);
-
-  useEffect(() => {
-    for (const key of cacheAccess.current.keys()) {
-      if (cache[key]) continue;
-      cacheAccess.current.delete(key);
-      delete events.current[key];
-      resumed.current.delete(key);
-      delete liveTurns.current[key];
-    }
-    setSessions(previous => {
-      const entries = Object.entries(previous).filter(([key]) => cache[key]);
-      return entries.length === Object.keys(previous).length ? previous : Object.fromEntries(entries);
-    });
-  }, [cache]);
 
   const recordApproval = useCallback((target: string, id: string, request?: Json) => {
     approvalUpdates.current[target]?.set(String(id), { sequence: ++sequence.current, request });
@@ -287,12 +240,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (archiveMutations.current.has(key)) return;
     const archived = archivedHint ?? archiveFlags.current[key] ?? false;
     if (archiveFlags.current[key] !== undefined && archiveFlags.current[key] !== archived) return;
-    const preserveHistory = !!options.preserveHistory && !!cached.current[key];
-    const retainedTurns: Json[] = preserveHistory ? cached.current[key].turns || [] : [];
+    const previous = readCache(key);
+    const preserveHistory = !!options.preserveHistory && !!previous;
+    const retainedTurns: Json[] = preserveHistory ? previous.turns || [] : [];
     const retainedIds = new Set(retainedTurns.map(turn => turn.id));
     const epoch = ++openEpoch.current;
     const current = () => epoch === openEpoch.current && target === active.current.device && active.current.available;
-    const startedAt = sequence.current;
+    const startedAt = checkpoint();
     selection.current[target] = { id, archived };
     resumed.current.delete(key);
     delete liveTurns.current[key];
@@ -367,7 +321,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (historyError) pauseQueue(key, "会话历史未同步完整，请重新读取后继续队列");
       else if (latest && ["failed", "interrupted"].includes(latest.status)) pauseQueue(key, "上个回合未正常完成，队列已暂停");
       flushEvents();
-      const touched = new Set(Object.entries(events.current[key]?.turns || {}).filter(([, updated]) => updated > startedAt).map(([id]) => id));
+      const touched = turnsSince(key, startedAt);
       // Merge live snapshots; replaying deltas onto a fetched snapshot can duplicate text.
       const refreshedIds = new Set((thread.turns || []).map((turn: Json) => turn.id));
       const overlap = retainedTurns.findIndex(turn => refreshedIds.has(turn.id));
@@ -388,7 +342,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setSessions(previous => ({ ...previous, [key]: { ready: false, ...(archived ? { historyError: message(error) } : { resumeError: message(error) }) } }));
       }
     } finally { if (epoch === openEpoch.current) setOpening(false); }
-  }, [flushEvents, pauseQueue, setCache, updateCommand]);
+  }, [checkpoint, flushEvents, pauseQueue, readCache, setCache, turnsSince, updateCommand]);
 
   const toggleArchive = useCallback(() => {
     const expanded = !active.current.archiveExpanded;
@@ -491,7 +445,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       return;
     }
     if (value.method === "thread/status/changed" && p.status?.type === "active" && liveTurns.current[key]?.status !== "inProgress") delete liveTurns.current[key];
-    if ((value.method === "turn/started" || value.method === "turn/completed") && (cached.current[key] || getQueues()[key])) {
+    if ((value.method === "turn/started" || value.method === "turn/completed") && (readCache(key) || getQueues()[key])) {
       liveTurns.current[key] = { status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
     }
     if (value.method === "thread/closed") resumed.current.delete(key);
@@ -503,26 +457,12 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       const pending = newThreads.current[key];
       newThreads.current[key] = { ...pending, ...p.thread, preview: p.thread.preview || pending.preview };
     }
-    const hasConversation = newThreads.current[key]?.relayHistoryPending !== true && (p.thread?.preview?.trim() || p.thread?.turns?.length || cached.current[key]?.turns?.length);
+    const hasConversation = newThreads.current[key]?.relayHistoryPending !== true && (p.thread?.preview?.trim() || p.thread?.turns?.length || readCache(key)?.turns?.length);
     if (target === active.current.device && archiveFlags.current[key] !== true && value.method === "thread/started" && p.thread && hasConversation) {
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
-    if (!cached.current[key] && key !== keyOf(active.current.device, active.current.selected || "")) return;
-    const entry = events.current[key] ||= { turns: {} };
-    const turnId = p.turnId || p.turn?.id;
-    if (turnId) entry.turns[turnId] = ++sequence.current;
-    const turns = Object.entries(entry.turns);
-    if (turns.length > 512) entry.turns = Object.fromEntries(turns.sort((a, b) => b[1] - a[1]).slice(0, 512));
-    pendingEvents.current.push({ key, id, value, receivedAt: Date.now() });
-    pendingBytes.current += retainedBytes(value);
-    if (pendingEvents.current.length >= 512 || pendingBytes.current >= 2 * 1024 * 1024) flushEvents();
-    else if (!scheduled.current) {
-      scheduled.current = {
-        frame: window.requestAnimationFrame(flushEvents),
-        timer: window.setTimeout(flushEvents, 100),
-      };
-    }
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, recordApproval, setCache, updateCommand]);
+    receiveEvent(key, id, value);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, recordApproval, setCache, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -605,10 +545,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       }
       migrated.current.add(draftKey);
       const pending = newThreads.current[draftKey];
-      const thread = { ...pending, ...created.thread, relayMode: cached.current[draftKey]?.relayMode, relayServiceTier: cached.current[draftKey]?.relayServiceTier, turns: cached.current[draftKey]?.turns || [] };
+      const draft = readCache(draftKey);
+      const thread = { ...pending, ...created.thread, relayMode: draft?.relayMode, relayServiceTier: draft?.relayServiceTier, turns: draft?.turns || [] };
       if (thread.relayHistoryPending) newThreads.current[key] = thread;
       delete newThreads.current[draftKey];
-      resumed.current.delete(draftKey); resumed.current.add(key);
+      resumed.current.delete(draftKey);
       if (selection.current[target]?.id === created.from) selection.current[target] = { id, archived: false };
       if (active.current.device === target && active.current.selected === created.from) {
         ++openEpoch.current; active.current = { ...active.current, selected: id };
@@ -617,7 +558,14 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setPermissions({ approvalPolicy: result.approvalPolicy, sandbox: result.sandbox, model: result.model, reasoningEffort: result.reasoningEffort });
       }
       setCache(previous => { const next = { ...previous, [key]: previous[key] || thread }; delete next[draftKey]; return next; });
-      setSessions(previous => { const next = { ...previous, [key]: { ready: true } }; delete next[draftKey]; return next; });
+      const retained = !!readCache(key);
+      if (retained) resumed.current.add(key);
+      setSessions(previous => {
+        const next = { ...previous };
+        delete next[draftKey];
+        if (retained) next[key] = { ready: true };
+        return next;
+      });
       if (thread.relayHistoryPending === false && target === active.current.device) setListRevision(previous => previous + 1);
     }
   }
@@ -627,7 +575,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const key = keyOf(target, id);
     if (commandLocks.current[key]) { onErrorRef.current(commandLocks.current[key]); return false; }
     if (collaborationMode && !model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
-    const source = cached.current[key];
+    const source = readCache(key);
+    if (!source) return false;
     const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
     return enqueue(target, thread, { draft, model, effort, collaborationMode, serviceTier }, draftWrite);
   };
@@ -635,7 +584,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const runCommand = async (method: string, params: Json = {}, expected = { device, id: selected }): Promise<Json> => {
     const current = active.current, target = expected.device, id = expected.id;
     if (!id || current.device !== target || current.selected !== id || !current.available || !resumed.current.has(keyOf(target, id))) throw new Error("会话或设备已变化，请重新打开命令");
-    const key = keyOf(target, id), thread = cached.current[key];
+    const key = keyOf(target, id), thread = readCache(key);
     if (!thread || thread.relayDraft || thread.relayArchived) throw new Error("发送首条消息并接续会话后可执行此命令");
     if (commandLocks.current[key]) throw new Error(commandLocks.current[key]);
     const startsWork = method === "thread/compact/start" || method === "review/start";

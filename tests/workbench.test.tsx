@@ -3,6 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useWorkbench } from "../src/workbench";
 import type { Json } from "../src/api";
 import type { NativeWorkbenchSnapshot, QueuedMessage } from "../src/native-workbench";
+import { useConversationCache } from "../src/conversation-cache";
+import { CACHE_MAX_THREADS } from "../src/workbench-state";
 const { rpc, ipc, queueListeners } = vi.hoisted(() => ({ rpc: vi.fn(), ipc: vi.fn(), queueListeners: new Set<(snapshot: NativeWorkbenchSnapshot) => void>() }));
 vi.mock("../src/api", () => ({
   call: rpc, command: ipc, native: true, message: String,
@@ -194,6 +196,30 @@ it("restores the first draft snapshot and remaps the selected draft after native
   expect(result.current.thread?.relayDraftId).toBe("draft");
   expect(result.current.permissions?.model).toBe("m");
   expect(result.current.restoredDrafts?.[draftKey]).toEqual(queuedItem.draft);
+});
+it("keeps selected and queued conversations and forgets metadata as soon as a cache entry is evicted", () => {
+  const onEvicted = vi.fn();
+  const { result } = renderHook(() => useConversationCache({
+    selectedKey: () => "selected", queuedKeys: () => ["queued"], onEvicted,
+  }));
+  const cache = result.current;
+  act(() => {
+    cache.update(() => ({ selected: { id: "selected" }, queued: { id: "queued" }, old: { id: "old" } }));
+    const checkpoint = cache.checkpoint();
+    cache.receive("old", "old", { method: "turn/started", params: { turn: { id: "older-turn", items: [] } } });
+    expect(cache.turnsSince("old", checkpoint)).toEqual(new Set(["older-turn"]));
+    cache.flush();
+    expect(cache.read("old")?.turns[0].id).toBe("older-turn");
+    for (let index = 0; index < CACHE_MAX_THREADS - 2; index++) {
+      const id = `recent-${index}`;
+      cache.update(previous => ({ ...previous, [id]: { id } }));
+    }
+    expect(cache.read("old")).toBeUndefined();
+    expect(cache.turnsSince("old", checkpoint).size).toBe(0);
+  });
+  expect(onEvicted.mock.calls).toEqual([[["old"]]]);
+  expect(result.current.threads).toMatchObject({ selected: { id: "selected" }, queued: { id: "queued" } });
+  expect(Object.keys(result.current.threads)).toHaveLength(CACHE_MAX_THREADS);
 });
 it("merges queued deltas before completing a history read", async () => {
   const history = deferred();
