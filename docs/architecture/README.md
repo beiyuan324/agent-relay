@@ -8,7 +8,9 @@ Relay 是 Codex 工作台。Windows 可以运行本机 Codex，也可以通过�
 flowchart LR
   UI["React 工作台和界面"] --> IPC["Tauri 命令与事件"]
   IPC --> W["relay-core Workbench"]
+  IPC --> Pairs["原生配对与凭据"]
   IPC --> H["relay-core Host"]
+  Pairs --> H
   W --> H
   H --> C["Windows Codex adapter"]
   C --> CLI["本机 Codex app-server 与桌面状态"]
@@ -29,10 +31,11 @@ flowchart LR
 | 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期、快照版本和重复提交抑制。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
 | 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |
 | Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
+| 配对与凭据 | `src-tauri/src/pairing.rs` 负责配对命令、恢复、保存顺序和失败回滚 | `pairing/credentials.rs` 是系统凭据入口。协议与在线设备由 `relay-core` 管理。 |
 | 工作区内核 | `workbench::Workbench` 接收队列和草稿命令，发布带 revision 的快照 | 依赖 `Host` 获取执行事件和下发请求。负责顺序、确认、暂停、持久化和草稿会话迁移。 |
 | 设备连接 | `host::Host` 管理设备、共享、请求、连接生命周期 | `relay.rs` 处理邀请和本机连接地址。`remote.rs`、`crypto.rs`、`net.rs` 实现加密控制协议和传输，`tunnel.rs` 翻译 Worker 帧。`model.rs` 定义设备及控制协议数据。 |
 | 本机执行 | `codex::Codex` 负责 app-server 生命周期及 Relay 支持的调用 | `approvals.rs` 校验审批载荷，`projects.rs`／`prompts.rs` 读取桌面状态和自定义提示词，`discovery.rs` 查找安装及命令路径。编译功能 `local-executor` 将这条链限制在支持本机执行的构建。 |
-| Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`RelayService`／`RelayNative` 管理后台、通知、系统权限和 Keystore。`AndroidUpdates` 管理 APK 下载和安装 | Kotlin 通过 JNI 调用 Tauri Rust 运行时。共享业务数据通过原生工作台传给 WebView。 |
+| Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`RelayService`／`RelayNative` 管理后台、通知和系统权限。`PairingCredentials` 管理 Keystore 和密文偏好。`AndroidUpdates` 管理 APK 下载和安装 | Kotlin 通过 JNI 调用 Tauri Rust 运行时。WebView 通过许可清单调用 Android 系统操作。 |
 | Workers | `workers/relay/src/index.ts` 的 `fetch` 路由、`RelayRoom` 负责隧道注册、转发和排队 | Durable Object 的 WebSocket attachment、storage 和 alarm 支持休眠恢复。隧道帧由 `tunnel.rs` 消费，端到端身份验证由客户端完成。 |
 | 工具链 | Vite/TypeScript/Vitest、Cargo workspace、Tauri/Gradle、Wrangler、GitHub Actions | 前端、Rust 和 Worker 验证有独立入口。Windows 和 Android 安装包由各自流程签名，发布契约包括版本、文件名、签名和清单。 |
 

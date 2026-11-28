@@ -7,7 +7,6 @@ import android.graphics.Color
 import android.os.*
 import android.webkit.WebView
 import androidx.activity.enableEdgeToEdge
-import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import org.json.JSONObject
 import java.lang.ref.WeakReference
@@ -66,7 +65,7 @@ class MainActivity : TauriActivity() {
         super.onDestroy()
     }
     fun requestNotifications(force: Boolean = false) {
-        if (Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return
+        if (RelayNative.notificationsAllowed()) return
         val prefs = getSharedPreferences("relay", MODE_PRIVATE)
         if (force && prefs.getBoolean("notificationAsked", false)) {
             startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName)); return
@@ -76,12 +75,12 @@ class MainActivity : TauriActivity() {
         requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 11)
     }
     fun ensureLocalNetwork(): Boolean {
-        if (Build.VERSION.SDK_INT < 37 || applicationInfo.targetSdkVersion < 37 || ContextCompat.checkSelfPermission(this, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED) return true
+        if (RelayNative.localNetworkAllowed()) return true
         val future = CompletableFuture<Boolean>()
         runOnUiThread {
             if (localPermission != null) { future.complete(false); return@runOnUiThread }
             localPermission = future
-            requestPermissions(arrayOf("android.permission.ACCESS_LOCAL_NETWORK"), 12)
+            requestPermissions(arrayOf(RelayNative.LOCAL_NETWORK_PERMISSION), 12)
         }
         return future.get(120, TimeUnit.SECONDS)
     }

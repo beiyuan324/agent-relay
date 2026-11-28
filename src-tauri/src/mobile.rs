@@ -28,9 +28,6 @@ pub fn call(action: &str, value: Value) -> Result<Value> {
 }
 pub fn data_dir() -> Result<PathBuf> { Ok(PathBuf::from(call("dataPath", Value::Null)?.as_str().ok_or_else(||anyhow!("应用目录无效"))?)) }
 pub fn device_name() -> Result<String> { Ok(call("deviceName", Value::Null)?.as_str().ok_or_else(||anyhow!("设备名称无效"))?.into()) }
-pub fn read_secret(id: &str) -> Result<String> { Ok(call("readSecret", json!({"id":id}))?.as_str().ok_or_else(||anyhow!("系统凭据不可用"))?.into()) }
-pub fn write_secret(id: &str, code: &str) -> Result<()> { call("writeSecret", json!({"id":id,"code":code}))?; Ok(()) }
-pub fn delete_secret(id: &str) -> Result<()> { call("deleteSecret", json!({"id":id}))?; Ok(()) }
 pub fn start_background() -> Result<()> { call("startBackground", Value::Null)?; Ok(()) }
 pub fn notify(event: &AppEvent) {
     let relevant = match event {

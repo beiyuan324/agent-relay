@@ -7,20 +7,14 @@ import android.content.pm.PackageManager
 import android.net.*
 import android.os.*
 import android.provider.Settings
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.Base64
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONObject
 import java.lang.ref.WeakReference
-import java.security.KeyStore
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 object RelayNative {
+    const val LOCAL_NETWORK_PERMISSION = "android.permission.ACCESS_LOCAL_NETWORK"
+
     init { System.loadLibrary("agent_relay_lib") }
     lateinit var context: Context
     var activity = WeakReference<MainActivity>(null)
@@ -47,28 +41,11 @@ object RelayNative {
         manager.createNotificationChannel(NotificationChannel("approval", "待处理审批", NotificationManager.IMPORTANCE_HIGH))
         manager.createNotificationChannel(NotificationChannel("completion", "任务结果", NotificationManager.IMPORTANCE_DEFAULT))
     }
-    private fun key(): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (store.getKey("relay.pairing", null) as? SecretKey)?.let { return it }
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(KeyGenParameterSpec.Builder("relay.pairing", KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
-            generateKey()
-        }
-    }
-    @Synchronized private fun writeSecret(id: String, code: String) {
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, key()) }
-        val value = Base64.encodeToString(cipher.iv + cipher.doFinal(code.toByteArray(Charsets.UTF_8)), Base64.NO_WRAP)
-        check(context.getSharedPreferences("credentials", Context.MODE_PRIVATE).edit().putString(id, value).commit()) { "无法保存配对凭据" }
-    }
-    private fun readSecret(id: String): String {
-        val value = context.getSharedPreferences("credentials", Context.MODE_PRIVATE).getString(id, null)
-            ?: error("配对凭据不存在，请重新配对")
-        val bytes = Base64.decode(value, Base64.NO_WRAP)
-        require(bytes.size > 28) { "配对凭据已损坏，请重新配对" }
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(0, 12))) }
-        return String(cipher.doFinal(bytes.copyOfRange(12, bytes.size)), Charsets.UTF_8)
-    }
+    fun localNetworkAllowed(): Boolean = Build.VERSION.SDK_INT < 37 || context.applicationInfo.targetSdkVersion < 37 ||
+        ContextCompat.checkSelfPermission(context, LOCAL_NETWORK_PERMISSION) == PackageManager.PERMISSION_GRANTED
+
+    fun notificationsAllowed(): Boolean = Build.VERSION.SDK_INT < 33 ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     fun startBackground() {
         if (!backgroundEnabled) return
         handler.post {
@@ -81,7 +58,7 @@ object RelayNative {
     }
     fun status(): JSONObject = JSONObject().apply {
         put("background", backgroundEnabled)
-        put("notifications", Build.VERSION.SDK_INT < 33 || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED)
+        put("notifications", notificationsAllowed())
         put("batteryExempt", context.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(context.packageName))
         put("manufacturer", Build.MANUFACTURER)
         put("sdk", Build.VERSION.SDK_INT)
@@ -122,7 +99,7 @@ object RelayNative {
         }
     }
     private fun notify(key: String, channel: String, title: String, text: String, target: JSONObject) {
-        if (Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!notificationsAllowed()) return
         val intent = Intent(context, MainActivity::class.java).putExtra("relayTarget", target.toString()).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         val pending = PendingIntent.getActivity(context, key.hashCode(), intent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         context.getSystemService(NotificationManager::class.java).notify(key.hashCode(),
@@ -136,14 +113,14 @@ object RelayNative {
         val result: Any? = when (input.getString("action")) {
             "dataPath" -> context.filesDir.absolutePath
             "deviceName" -> Build.MODEL
-            "readSecret" -> readSecret(value.getString("id"))
-            "writeSecret" -> { writeSecret(value.getString("id"), value.getString("code")); true }
-            "deleteSecret" -> { check(context.getSharedPreferences("credentials", Context.MODE_PRIVATE).edit().remove(value.getString("id")).commit()) { "无法删除配对凭据" }; true }
+            "readSecret" -> PairingCredentials.read(context, value.getString("id"))
+            "writeSecret" -> { PairingCredentials.write(context, value.getString("id"), value.getString("code")); true }
+            "deleteSecret" -> { PairingCredentials.delete(context, value.getString("id")); true }
             "startBackground" -> { startBackground(); true }
             "status" -> status()
             "launchTarget" -> { val target = JSONObject(launchTarget); launchTarget = "{}"; target }
             "lan" -> activity.get()?.ensureLocalNetwork() ?: error("请先打开 Relay 后授权局域网访问")
-            "lanStatus" -> Build.VERSION.SDK_INT < 37 || context.applicationInfo.targetSdkVersion < 37 || ContextCompat.checkSelfPermission(context, "android.permission.ACCESS_LOCAL_NETWORK") == PackageManager.PERMISSION_GRANTED
+            "lanStatus" -> localNetworkAllowed()
             "background" -> {
                 val enabled = value.getBoolean("enabled")
                 check(preferences.edit().putBoolean("background", enabled).commit())

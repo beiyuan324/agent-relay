@@ -1,10 +1,12 @@
 use anyhow::{anyhow, Context, Result};
-use relay_core::{host::Host, relay, storage, workbench::{Workbench, QueuedMessage}, AppEvent, ConnectionMode, Settings};
+use relay_core::{host::Host, relay, storage, workbench::{Workbench, QueuedMessage}, AppEvent, Settings};
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::{collections::{HashSet, VecDeque}, io::Write, path::PathBuf, sync::{Arc, OnceLock}};
 use tauri::{Emitter, Manager, State};
 use tokio::sync::Mutex;
+
+mod pairing;
 
 #[cfg(not(target_os = "android"))]
 mod tray;
@@ -54,20 +56,6 @@ impl Desktop {
         }).await??;
         *saved=Some(bytes); Ok(())
     }
-    async fn add_pair(&self,config:relay_core::PairConfig,code:String)->Result<String,String> {
-        let id=config.id.clone();
-        write_secret(&id,&code).map_err(error)?;
-        if let Err(failure)=self.host.add(config,code).await {
-            let _=delete_secret(&id);return Err(error(failure));
-        }
-        if let Err(failure)=self.save().await {
-            let _=self.host.remove(&id).await;
-            let _=delete_secret(&id);return Err(error(failure));
-        }
-        #[cfg(target_os = "android")]
-        mobile::start_background().map_err(error)?;
-        Ok(id)
-    }
     async fn snapshot(&self)->Snapshot {
         let settings=self.host.snapshot().await;
         Snapshot {addresses:relay::addresses(settings.listen_port),settings,devices:self.host.views().await,diagnostics:self.diagnostics.lock().await.iter().cloned().collect(),listener_error:self.host.listener_error().await,
@@ -79,27 +67,6 @@ impl Desktop {
         diagnostics.push_back(message);
     }
 }
-#[cfg(not(target_os="android"))]
-fn credential(id:&str)->Result<keyring::Entry> {
-    keyring::Entry::new("app.agent-relay.desktop",id).map_err(|_|anyhow!("无法访问系统凭据存储"))
-}
-fn read_secret(id:&str)->Result<String> {
-    #[cfg(target_os="android")] { mobile::read_secret(id) }
-    #[cfg(not(target_os="android"))] { credential(id)?.get_password().map_err(|_|anyhow!("系统凭据不可用")) }
-}
-fn write_secret(id:&str,code:&str)->Result<()> {
-    #[cfg(target_os="android")] { mobile::write_secret(id,code) }
-    #[cfg(not(target_os="android"))] { credential(id)?.set_password(code).map_err(|_|anyhow!("无法保存配对密钥到系统凭据存储")) }
-}
-fn delete_secret(id:&str)->Result<()> {
-    #[cfg(target_os="android")] { mobile::delete_secret(id) }
-    #[cfg(not(target_os="android"))] {
-        match credential(id)?.delete_credential() {
-            Ok(())|Err(keyring::Error::NoEntry)=>Ok(()),
-            Err(_)=>Err(anyhow!("设备已断开，但系统凭据删除失败，请在凭据管理器中删除此配对项")),
-        }
-    }
-}
 fn error(error:anyhow::Error)->String{error.to_string()}
 fn emit<T: Serialize+Clone>(name:&str,event:T) {
     #[cfg(target_os="android")]
@@ -109,19 +76,17 @@ fn emit<T: Serialize+Clone>(name:&str,event:T) {
 async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
     let _guard=INITIALIZING.lock().await;
     if let Some(state)=RUNTIME.get() {return Ok(state.clone());}
-    let settings=match std::fs::read(&path) {
+    let mut settings=match std::fs::read(&path) {
         Ok(bytes)=>serde_json::from_slice::<Settings>(&bytes).context("设置文件损坏。原文件已保留，请修复或重命名后重新启动")?,
         Err(error)if error.kind()==std::io::ErrorKind::NotFound=>Settings::default(),
         Err(error)=>return Err(error.into()),
     };
     #[cfg(target_os="android")]
-    let settings={
-        let mut settings=settings;
+    {
         settings.sharing=false; settings.codex_path.clear();
         if settings.identity.name == "localhost" || settings.identity.name == "这台电脑" { settings.identity.name=mobile::device_name()?; }
-        settings
-    };
-    let devices=settings.devices.clone();
+    }
+    let devices=std::mem::take(&mut settings.devices);
     let host=Host::new(settings);
     let workspace_path=if cfg!(target_os="android"){Some(path.with_file_name("workbench.json"))}else{None};
     let workbench=Workbench::new(host.clone(),workspace_path)?;
@@ -174,15 +139,7 @@ async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
     });
     state.workbench.start();
     host.start().await;
-    #[cfg(target_os="android")]
-    if devices.iter().any(|config| config.mode==ConnectionMode::Lan && config.role==relay_core::Role::Responder) {
-        if mobile::call("lanStatus",Value::Null)?==true { let _ = host.start_listener().await; }
-        else { state.diagnostic("局域网访问权限未开启，请打开设备详情授权并重新连接".into()).await; }
-    }
-    for config in devices {
-        let code=read_secret(&config.id).unwrap_or_default();
-        host.add(config,code).await?;
-    }
+    pairing::restore(&state, devices).await?;
     RUNTIME.set(state.clone()).map_err(|_|anyhow!("应用运行时已初始化"))?;
     Ok(state)
 }
@@ -199,56 +156,6 @@ async fn detect_codex()->Result<Value,String>{
 #[tauri::command]
 async fn codex_call(state:State<'_,Arc<Desktop>>,device:String,method:String,params:Value)->Result<Value,String>{
     state.workbench.call(&device, &method, params).await.map_err(error)
-}
-async fn ensure_lan_permission()->Result<(),String>{
-    #[cfg(target_os="android")] {
-        let allowed=tauri::async_runtime::spawn_blocking(||mobile::call("lan",Value::Null)).await.map_err(|error|error.to_string())?.map_err(error)?;
-        if allowed!=true {return Err("允许局域网访问后才能连接此电脑".into());}
-    }
-    Ok(())
-}
-#[tauri::command]
-async fn create_invitation(state:State<'_,Arc<Desktop>>,endpoint:String,mode:ConnectionMode)->Result<Value,String>{
-    if mode==ConnectionMode::Lan {ensure_lan_permission().await?;}
-    let _guard=state.mutation.lock().await;
-    if mode==ConnectionMode::Lan {
-        state.host.start_listener().await.map_err(error)?;
-    }
-    if state.host.views().await.len()>=32{return Err("最多保存 32 对设备，请先移除不用的邀请".into());}
-    let (config,code,uri)=relay::create_invitation(&endpoint,mode).map_err(error)?;
-    let id=state.add_pair(config,code).await?;
-    Ok(json!({"id":id,"uri":uri}))
-}
-#[tauri::command]
-async fn join_invitation(state:State<'_,Arc<Desktop>>,uri:String)->Result<String,String>{
-    let _guard=state.mutation.lock().await;
-    let (config,code)=relay::parse_invitation(&uri).map_err(error)?;
-    if config.mode==ConnectionMode::Lan {ensure_lan_permission().await?;}
-    let id=config.id.clone();
-    if state.host.views().await.iter().any(|device|device.id==id){return Err("此配对已经添加，请在设备详情中重新连接".into());}
-    if state.host.views().await.len()>=32{return Err("最多保存 32 对设备".into());}
-    state.add_pair(config,code).await
-}
-#[tauri::command]
-async fn approve_device(state:State<'_,Arc<Desktop>>,id:String)->Result<(),String>{
-    let _guard=state.mutation.lock().await;
-    state.host.approve(&id).await.map_err(error)?;state.save().await.map_err(error)
-}
-#[tauri::command]
-async fn remove_device(state:State<'_,Arc<Desktop>>,id:String)->Result<(),String>{
-    let _guard=state.mutation.lock().await;
-    state.host.remove(&id).await.map_err(error)?;
-    let deleted=delete_secret(&id).map_err(error);
-    state.save().await.map_err(error)?;deleted
-}
-#[tauri::command]
-async fn reconnect_device(state:State<'_,Arc<Desktop>>,id:String)->Result<(),String>{
-    let _guard=state.mutation.lock().await;
-    if state.host.views().await.iter().any(|device|device.id==id && device.mode==ConnectionMode::Lan){
-        ensure_lan_permission().await?;
-        if state.host.snapshot().await.devices.iter().any(|config|config.id==id && config.role==relay_core::Role::Responder) { state.host.start_listener().await.map_err(error)?; }
-    }
-    state.host.reconnect(&id).await.map_err(error)?;state.save().await.map_err(error)
 }
 #[tauri::command]
 async fn set_sharing(state:State<'_,Arc<Desktop>>,enabled:bool)->Result<(),String>{
@@ -278,9 +185,20 @@ async fn queue_pause(state:State<'_,Arc<Desktop>>,key:String,reason:String)->Res
 #[tauri::command]
 async fn queue_resume(state:State<'_,Arc<Desktop>>,key:String,retry:Option<String>)->Result<(),String>{state.workbench.resume(&key,retry).await.map_err(error)}
 
+#[cfg(any(target_os = "android", test))]
+fn webview_mobile_action(action: &str) -> Result<(), String> {
+    match action {
+        "status" | "launchTarget" | "lan" | "background" | "notifications" | "battery" | "autostart" | "theme" | "share" => Ok(()),
+        _ => Err("未知安卓系统操作".into()),
+    }
+}
+
 #[tauri::command]
 async fn mobile_action(action:String,value:Option<Value>)->Result<Value,String>{
-    #[cfg(target_os="android")] { tauri::async_runtime::spawn_blocking(move||mobile::call(&action,value.unwrap_or(Value::Null))).await.map_err(|error|error.to_string())?.map_err(error) }
+    #[cfg(target_os="android")] {
+        webview_mobile_action(&action)?;
+        tauri::async_runtime::spawn_blocking(move||mobile::call(&action,value.unwrap_or(Value::Null))).await.map_err(|error|error.to_string())?.map_err(error)
+    }
     #[cfg(not(target_os="android"))] { let _=(action,value);Err("此操作仅适用于安卓应用".into()) }
 }
 #[cfg(any(not(target_os="android"),test))]
@@ -311,7 +229,7 @@ pub fn run() {
         }
         Ok(())
     })
-    .invoke_handler(tauri::generate_handler![snapshot,detect_codex,codex_call,create_invitation,join_invitation,approve_device,remove_device,reconnect_device,set_sharing,save_settings,workbench_snapshot,save_draft,queue_enqueue,queue_remove,queue_pause,queue_resume,mobile_action,updater::update_status,updater::check_for_updates,updater::download_update,updater::install_update])
+    .invoke_handler(tauri::generate_handler![snapshot,detect_codex,codex_call,pairing::create_invitation,pairing::join_invitation,pairing::approve_device,pairing::remove_device,pairing::reconnect_device,set_sharing,save_settings,workbench_snapshot,save_draft,queue_enqueue,queue_remove,queue_pause,queue_resume,mobile_action,updater::update_status,updater::check_for_updates,updater::download_update,updater::install_update])
     .build(tauri::generate_context!()).expect("Relay 无法启动")
     .run(|app,event|{
         #[cfg(not(target_os="android"))]
@@ -330,6 +248,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mobile_dispatch_keeps_native_operations_outside_the_webview() {
+        for action in ["status", "launchTarget", "lan", "background", "notifications", "battery", "autostart", "theme", "share"] {
+            assert!(webview_mobile_action(action).is_ok(), "{action}");
+        }
+        for action in ["readSecret", "writeSecret", "deleteSecret", "event", "startBackground", "dataPath", "deviceName", "lanStatus", "installUpdate"] {
+            assert!(webview_mobile_action(action).is_err(), "{action}");
+        }
+    }
 
     #[test]
     fn product_version_drives_tauri_and_matches_package_metadata() {
