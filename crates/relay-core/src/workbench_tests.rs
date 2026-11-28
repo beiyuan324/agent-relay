@@ -79,6 +79,53 @@ async fn cannot_remove_a_message_being_submitted() {
     assert_eq!(bench.snapshot().await.queues[&key("peer","thread")].items.len(),1);
 }
 #[tokio::test]
+async fn event_lag_pauses_the_queue_and_only_skips_lost_positions() {
+    let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+    let queue_key = key("peer", "thread");
+    bench.enqueue("peer".into(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+    let (events, receiver) = broadcast::channel(2);
+    for _ in 0..4 {
+        events.send(AppEvent::Persist).unwrap();
+    }
+
+    let guard = bench.state.lock().await;
+    let mut consume = Box::pin(bench.consume_events(receiver, 10));
+    assert!(futures_util::poll!(&mut consume).is_pending());
+    let mut after_pause = Box::pin(bench.state.lock());
+    assert!(futures_util::poll!(&mut after_pause).is_pending());
+    drop(guard);
+
+    // 缓冲区保留的事件仍需等待状态锁，先前的暂停只确认跳过的两项。
+    assert!(futures_util::poll!(&mut consume).is_pending());
+    let guard = after_pause.await;
+    assert_eq!(*bench.processed.borrow(), 12);
+    assert_eq!(guard.snapshot.queues[&queue_key].paused.as_deref(), Some("事件流已中断，请重新同步后继续"));
+    drop(guard);
+    drop(events);
+    consume.await;
+    assert_eq!(*bench.processed.borrow(), 14);
+}
+
+#[tokio::test]
+async fn event_sync_waits_for_a_published_device_event() {
+    let host = Host::new(Settings::default());
+    let bench = Workbench::new(host.clone(), None).unwrap();
+    let (config, _, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+    let queue_key = key(&config.id, "thread");
+    bench.enqueue(config.id.clone(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+    host.report_diagnostic("订阅前的事件".into());
+    let (receiver, position) = host.subscribe_from_current_position();
+    host.add(config, String::new()).await.unwrap();
+
+    let mut synchronize = Box::pin(bench.synchronize_events());
+    assert!(futures_util::poll!(&mut synchronize).is_pending());
+    let mut consume = Box::pin(bench.consume_events(receiver, position));
+    assert!(futures_util::poll!(&mut consume).is_pending());
+    assert!(futures_util::poll!(&mut synchronize).is_ready());
+    assert!(bench.snapshot().await.queues[&queue_key].paused.is_some());
+}
+
+#[tokio::test]
 async fn native_queue_publishes_pauses_for_execution_events() {
     let cases = [
         ("relay/codexExited", json!({}), "Codex 已退出，重新接续会话后可继续队列"),

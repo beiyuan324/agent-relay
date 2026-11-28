@@ -3,7 +3,7 @@ use crate::codex::Codex;
 use crate::{crypto, model::*, net::{self, Transport, Wire}, pending::PendingRequests, remote, tunnel};
 use anyhow::{anyhow, bail, ensure, Result};
 use serde_json::Value;
-use std::{collections::HashMap, sync::{Arc, Mutex as StdMutex, atomic::{AtomicBool, AtomicU64, Ordering}}, time::{Duration, Instant}};
+use std::{collections::HashMap, sync::{Arc, Mutex as StdMutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
 use tokio::{net::TcpListener, sync::{broadcast, mpsc, Mutex, RwLock, Semaphore}};
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use tokio_util::sync::CancellationToken;
@@ -24,6 +24,12 @@ struct Peer {
     session_lock: Mutex<()>,
     connection: RwLock<Option<Arc<Connection>>>,
 }
+#[derive(Default)]
+struct Publication {
+    position: u64,
+    codex_sequence: u64,
+}
+
 pub struct Host {
     #[cfg(feature = "local-executor")]
     pub codex: Arc<Codex>,
@@ -31,8 +37,8 @@ pub struct Host {
     listening: Mutex<bool>,
     active: AtomicBool,
     network: tokio::sync::Notify,
-    pub events: broadcast::Sender<AppEvent>,
-    pub event_sequence: AtomicU64,
+    events: broadcast::Sender<AppEvent>,
+    publication: StdMutex<Publication>,
     settings: RwLock<Settings>,
     peers: RwLock<HashMap<String,Arc<Peer>>>,
     cancel: CancellationToken,
@@ -48,7 +54,7 @@ impl Host {
         let local_events = codex.events.clone();
         #[cfg(not(feature = "local-executor"))]
         let (local_events, _) = broadcast::channel(16);
-        Arc::new(Self { #[cfg(feature = "local-executor")] codex, local_events, listening: Mutex::new(false), active: AtomicBool::new(true), network: tokio::sync::Notify::new(), events, event_sequence: AtomicU64::new(0),settings:RwLock::new(settings),peers:RwLock::new(HashMap::new()),cancel:CancellationToken::new(),listener_error:RwLock::new(None),operations:Arc::new(RwLock::new(()))})
+        Arc::new(Self { #[cfg(feature = "local-executor")] codex, local_events, listening: Mutex::new(false), active: AtomicBool::new(true), network: tokio::sync::Notify::new(), events, publication: StdMutex::default(),settings:RwLock::new(settings),peers:RwLock::new(HashMap::new()),cancel:CancellationToken::new(),listener_error:RwLock::new(None),operations:Arc::new(RwLock::new(()))})
     }
     pub async fn start(self: &Arc<Self>) {
         let host = self.clone();
@@ -59,7 +65,7 @@ impl Host {
                     _ = host.cancel.cancelled()=>break,
                     event = events.recv()=>match event {
                         Ok(message)=>{host.codex_event("local".into(),message);},
-                        Err(broadcast::error::RecvError::Lagged(_))=>{let _=host.events.send(AppEvent::Diagnostic{message:"本机事件过快，请刷新会话以同步历史".into(),device:None});},
+                        Err(broadcast::error::RecvError::Lagged(_))=>host.report_diagnostic("本机事件过快，请刷新会话以同步历史".into()),
                         Err(_)=>break,
                     }
                 }
@@ -77,7 +83,7 @@ impl Host {
             Err(_) => {
                 let message = format!("局域网端口 {port} 无法监听。请关闭占用程序后重启 Relay，异地连接仍可使用。");
                 *self.listener_error.write().await = Some(message.clone());
-                let _ = self.events.send(AppEvent::Diagnostic { message: message.clone(), device: None });
+                self.report_diagnostic(message.clone());
                 bail!(message);
             }
         };
@@ -192,11 +198,16 @@ impl Host {
         let changed=view.state!=state || view.error!=error;
         view.state=state.into();view.error=error;
         let diagnostic=if changed{view.error.as_ref().map(|error|(view.id.clone(),format!("配对 {}：{error}",view.id)))}else{None};
-        let _=self.events.send(AppEvent::Device{device:view.clone()});
+        self.publish_event(AppEvent::Device { device: view.clone() });
         drop(view);
-        if let Some((device,message))=diagnostic{let _=self.events.send(AppEvent::Diagnostic{message,device:Some(device)});}
+        if let Some((device, message)) = diagnostic {
+            self.publish_event(AppEvent::Diagnostic { message, device: Some(device) });
+        }
     }
-    async fn publish(&self,peer:&Peer) {let _=self.events.send(AppEvent::Device{device:peer.view.read().await.clone()});}
+    async fn publish(&self, peer: &Peer) {
+        let view = peer.view.read().await;
+        self.publish_event(AppEvent::Device { device: view.clone() });
+    }
     async fn session(self:Arc<Self>,peer:Arc<Peer>,mut transport:Transport,initiator:bool) {
         let Ok(_guard)=peer.session_lock.try_lock() else{return};
         if peer.cancel.is_cancelled() || !self.active.load(Ordering::Acquire){return;}
@@ -277,7 +288,8 @@ impl Host {
                                 view.state=if config.approved && approved{"connected"}else{"pending"}.into();
                                 connection.ready.store(config.approved && approved,Ordering::Release);
                                 hello_received=true;drop(config);drop(view);
-                                let _=self.events.send(AppEvent::Persist);self.publish(&peer).await;
+                                self.publish_event(AppEvent::Persist);
+                                self.publish(&peer).await;
                             }
                             Control::Trust{approved}=>{
                                 ensure!(hello_received,"缺少设备身份");
@@ -322,6 +334,7 @@ impl Host {
                             }
                             Control::Event{message}=>{
                                 ensure!(connection.ready.load(Ordering::Acquire) && peer.view.read().await.peer_sharing,"设备未共享");
+                                ensure!(message.is_object(), "设备事件格式无效");
                                 self.codex_event(id.clone(),message);
                             }
                             Control::Ping=>{connection.outgoing.try_send(Control::Pong).map_err(|_|anyhow!("设备发送队列已满"))?;}
@@ -370,11 +383,15 @@ impl Host {
         peer.config.write().await.approved=true;
         let mut view=peer.view.write().await;view.approved=true;view.state=if view.peer_approved{"connected"}else{"pending"}.into();
         if let Some(connection)=peer.connection.read().await.as_ref(){connection.ready.store(view.peer_approved,Ordering::Release);if connection.outgoing.try_send(Control::Trust{approved:true}).is_err(){connection.cancel.cancel();}}
-        drop(view);self.publish(&peer).await;let _=self.events.send(AppEvent::Persist);Ok(())
+        drop(view);
+        self.publish(&peer).await;
+        self.publish_event(AppEvent::Persist);
+        Ok(())
     }
     pub async fn remove(&self,id:&str)->Result<()> {
         if let Some(peer)=self.peers.write().await.remove(id){peer.cancel.cancel();if let Some(connection)=peer.connection.read().await.as_ref(){connection.cancel.cancel();}}
-        let _=self.events.send(AppEvent::Persist);Ok(())
+        self.publish_event(AppEvent::Persist);
+        Ok(())
     }
     pub async fn reconnect(self:&Arc<Self>,id:&str)->Result<()> {
         let peer=self.peers.read().await.get(id).cloned().ok_or_else(||anyhow!("设备不存在"))?;
@@ -403,7 +420,8 @@ impl Host {
         if changed{self.codex.set_path(codex_path).await;}
         #[cfg(not(feature = "local-executor"))]
         let _ = changed;
-        let _=self.events.send(AppEvent::Persist);Ok(())
+        self.publish_event(AppEvent::Persist);
+        Ok(())
     }
     pub async fn share(&self,enabled:bool) {
         let enabled = enabled && cfg!(feature = "local-executor");
@@ -414,12 +432,34 @@ impl Host {
                 if connection.outgoing.try_send(Control::Sharing{enabled}).is_err(){connection.cancel.cancel();}
             }
         }
-        let _=self.events.send(AppEvent::Persist);
+        self.publish_event(AppEvent::Persist);
     }
-    fn codex_event(&self, device: String, mut message: Value) {
-        let sequence=self.event_sequence.fetch_add(1, Ordering::AcqRel)+1;
-        message["relaySequence"]=serde_json::json!(sequence);
-        let _=self.events.send(AppEvent::Codex{device,message});
+    pub fn subscribe(&self) -> broadcast::Receiver<AppEvent> {
+        self.events.subscribe()
+    }
+    pub(crate) fn subscribe_from_current_position(&self) -> (broadcast::Receiver<AppEvent>, u64) {
+        let publication = self.publication.lock().expect("事件发布锁已损坏");
+        (self.subscribe(), publication.position)
+    }
+    pub(crate) fn published_event_position(&self) -> u64 {
+        self.publication.lock().expect("事件发布锁已损坏").position
+    }
+    pub(crate) fn report_diagnostic(&self, message: String) {
+        self.publish_event(AppEvent::Diagnostic { message, device: None });
+    }
+    fn codex_event(&self, device: String, message: Value) {
+        self.publish_event(AppEvent::Codex { device, message });
+    }
+    fn publish_event(&self, mut event: AppEvent) {
+        // 订阅位置与发送顺序使用同一把锁，界面的 Codex 序列仍单独连续编号。
+        let mut publication = self.publication.lock().expect("事件发布锁已损坏");
+        if let AppEvent::Codex { message, .. } = &mut event {
+            publication.codex_sequence += 1;
+            message["relaySequence"] = serde_json::json!(publication.codex_sequence);
+        }
+        if self.events.send(event).is_ok() {
+            publication.position += 1;
+        }
     }
     pub async fn set_active(&self, active: bool) {
         if self.active.swap(active, Ordering::AcqRel)==active {return;}
@@ -448,6 +488,51 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_events_are_received_in_sequence_order() {
+        const PRODUCERS: usize = 8;
+        const EVENTS_PER_PRODUCER: usize = 128;
+        let host = Host::new(Settings::default());
+        let mut receiver = host.subscribe();
+        let start = std::sync::Barrier::new(PRODUCERS);
+        std::thread::scope(|scope| {
+            for producer in 0..PRODUCERS {
+                let (host, start) = (&host, &start);
+                scope.spawn(move || {
+                    start.wait();
+                    for index in 0..EVENTS_PER_PRODUCER {
+                        host.codex_event(producer.to_string(), serde_json::json!({"params": {"index": index}}));
+                    }
+                });
+            }
+        });
+        let published = host.published_event_position();
+        assert_eq!(published, (PRODUCERS * EVENTS_PER_PRODUCER) as u64);
+        for expected in 1..=published {
+            let AppEvent::Codex { message, .. } = receiver.try_recv().unwrap() else { panic!("预期收到 Codex 事件"); };
+            assert_eq!(message["relaySequence"], expected);
+        }
+    }
+
+    #[test]
+    fn publication_cursor_tracks_broadcast_positions_without_changing_codex_numbering() {
+        let host = Host::new(Settings::default());
+        host.report_diagnostic("没有订阅者".into());
+        assert_eq!(host.published_event_position(), 0);
+        let _existing = host.subscribe();
+        host.report_diagnostic("较早的事件".into());
+        let (mut receiver, position) = host.subscribe_from_current_position();
+        assert_eq!(position, 1);
+        assert!(matches!(receiver.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+
+        host.report_diagnostic("当前诊断".into());
+        host.codex_event("local".into(), serde_json::json!({"method": "turn/started"}));
+        assert_eq!(host.published_event_position(), 3);
+        assert!(matches!(receiver.try_recv().unwrap(), AppEvent::Diagnostic { .. }));
+        let AppEvent::Codex { message, .. } = receiver.try_recv().unwrap() else { panic!("预期收到 Codex 事件"); };
+        assert_eq!(message["relaySequence"], 1);
+    }
 
     #[tokio::test]
     async fn cancelled_remote_request_releases_slot_before_or_after_send() {

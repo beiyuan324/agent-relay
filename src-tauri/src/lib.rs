@@ -96,7 +96,7 @@ async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
     let workspace_path=if cfg!(target_os="android"){Some(path.with_file_name("workbench.json"))}else{None};
     let workbench=Workbench::new(host.clone(),workspace_path)?;
     let state=Arc::new(Desktop {host:host.clone(),workbench:workbench.clone(),path,mutation:Mutex::new(()),saved:Mutex::new(None),diagnostics:Mutex::new(VecDeque::new())});
-    let mut events=host.events.subscribe();
+    let mut events=host.subscribe();
     let event_state=state.clone();
     tauri::async_runtime::spawn(async move {
         let mut prompted_pairs=HashSet::new();

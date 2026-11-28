@@ -2,8 +2,8 @@ use crate::{host::Host, storage, AppEvent};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, sync::{Arc, atomic::{AtomicU64, Ordering}}};
-use tokio::sync::{broadcast, Mutex, Notify};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use tokio::sync::{broadcast, watch, Mutex, Notify};
 
 pub fn key(device: &str, thread: &str) -> String { json!([device, thread]).to_string() }
 
@@ -64,8 +64,7 @@ pub struct Workbench {
     state: Mutex<State>,
     path: Option<PathBuf>,
     wake: Notify,
-    settled: Notify,
-    processed: AtomicU64,
+    processed: watch::Sender<u64>,
     pub events: broadcast::Sender<Snapshot>,
 }
 impl Workbench {
@@ -85,29 +84,29 @@ impl Workbench {
             }
         }
         let (events, _) = broadcast::channel(64);
-        Ok(Arc::new(Self { host, state: Mutex::new(State { snapshot, ..State::default() }), path, wake: Notify::new(), settled: Notify::new(), processed: AtomicU64::new(0), events }))
+        Ok(Arc::new(Self { host, state: Mutex::new(State { snapshot, ..State::default() }), path, wake: Notify::new(), processed: watch::Sender::new(0), events }))
+    }
+    async fn consume_events(&self, mut events: broadcast::Receiver<AppEvent>, mut position: u64) {
+        self.processed.send_replace(position);
+        loop {
+            position += match events.recv().await {
+                Ok(event) => {
+                    if let Err(error) = self.observe(event).await { self.report(error); }
+                    1
+                }
+                Err(broadcast::error::RecvError::Lagged(skipped)) => {
+                    if let Err(error) = self.pause_all("事件流已中断，请重新同步后继续").await { self.report(error); }
+                    skipped
+                }
+                Err(broadcast::error::RecvError::Closed) => break,
+            };
+            self.processed.send_replace(position);
+        }
     }
     pub fn start(self: &Arc<Self>) {
-        let mut events = self.host.events.subscribe();
+        let (events, position) = self.host.subscribe_from_current_position();
         let this = self.clone();
-        tokio::spawn(async move {
-            loop {
-                match events.recv().await {
-                    Ok(event) => {
-                        let sequence=match &event {AppEvent::Codex{message,..}=>message["relaySequence"].as_u64().unwrap_or(0),_=>0};
-                        if let Err(error)=this.observe(event).await {this.report(error);}
-                        this.processed.fetch_max(sequence, Ordering::AcqRel);
-                        this.settled.notify_waiters();
-                    },
-                    Err(broadcast::error::RecvError::Lagged(_)) => {
-                        if let Err(error) = this.pause_all("事件流已中断，请重新同步后继续").await { this.report(error); }
-                        this.processed.store(this.host.event_sequence.load(Ordering::Acquire), Ordering::Release);
-                        this.settled.notify_waiters();
-                    },
-                    Err(_) => break,
-                }
-            }
-        });
+        tokio::spawn(async move { this.consume_events(events, position).await });
         let this = self.clone();
         tokio::spawn(async move {
             loop {
@@ -128,15 +127,11 @@ impl Workbench {
         });
     }
     async fn synchronize_events(&self) {
-        let target=self.host.event_sequence.load(Ordering::Acquire);
-        loop {
-            let notified=self.settled.notified();
-            if self.processed.load(Ordering::Acquire)>=target {break;}
-            notified.await;
-        }
+        let target = self.host.published_event_position();
+        self.processed.subscribe().wait_for(|position| *position >= target).await.expect("工作台仍持有事件进度");
     }
     fn report(&self, error: anyhow::Error) {
-        let _ = self.host.events.send(AppEvent::Diagnostic { message: error.to_string(), device: None });
+        self.host.report_diagnostic(error.to_string());
     }
     fn update_snapshot(&self, state: &mut State, rollback: Option<Snapshot>) -> Result<()> {
         state.snapshot.revision += 1;
