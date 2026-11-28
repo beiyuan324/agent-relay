@@ -57,6 +57,9 @@ jobs:
         run: |
           chmod +x src-tauri/gen/android/gradlew
           npm run tauri -- android build --target aarch64 --apk --ci
+      - name: Run Android JVM regression tests
+        working-directory: src-tauri/gen/android
+        run: ./gradlew :app:testArm64DebugUnitTest --console=plain
       - name: Collect APK and update metadata
         run: |
           source_apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk

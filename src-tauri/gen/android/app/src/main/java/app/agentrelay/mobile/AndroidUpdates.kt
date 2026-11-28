@@ -14,6 +14,30 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.util.concurrent.FutureTask
+
+private const val OPEN_UPDATE_ERROR = "无法打开更新安装页面"
+internal enum class UpdateInstallDestination { Installer, PermissionSettings }
+
+internal fun <T> launchUpdateAndPublish(
+    destination: UpdateInstallDestination,
+    post: (Runnable) -> Boolean,
+    launch: () -> Unit,
+    publish: (error: String?) -> T,
+): T {
+    val task = FutureTask {
+        val error = try {
+            launch()
+            if (destination == UpdateInstallDestination.PermissionSettings) {
+                "允许 Relay 安装应用后，返回并再次点击安装"
+            } else null
+        } catch (failure: Exception) {
+            failure.message ?: OPEN_UPDATE_ERROR
+        }
+        publish(error)
+    }
+    return if (post(task)) task.get() else publish(OPEN_UPDATE_ERROR)
+}
 
 object AndroidUpdates {
     private var manifest: JSONObject? = null
@@ -152,26 +176,36 @@ object AndroidUpdates {
     }
     fun install(): JSONObject {
         if (!begin()) return status()
-        try {
+        return try {
             val metadata = manifest ?: error("请先检查更新")
             require(apk.exists()) { "请先下载安装包" }
             verify(apk, metadata)
-            val activity = RelayNative.activity.get() ?: error("请先打开 Relay 后安装更新")
-            if (!RelayNative.context.packageManager.canRequestPackageInstalls()) {
-                Handler(Looper.getMainLooper()).post { activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + BuildConfig.APPLICATION_ID))) }
-                publish { put("phase", "ready"); put("error", "允许 Relay 安装应用后，返回并再次点击安装") }
-            } else {
+            val canInstall = RelayNative.context.packageManager.canRequestPackageInstalls()
+            val (destination, intent) = if (canInstall) {
                 val uri = FileProvider.getUriForFile(RelayNative.context, BuildConfig.APPLICATION_ID + ".fileprovider", apk)
-                Handler(Looper.getMainLooper()).post {
-                    try {
-                        activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-                    } catch (error: Exception) { publish { put("phase", "ready"); put("error", error.message) } }
-                }
-                publish { put("phase", "installing"); put("error", JSONObject.NULL) }
+                UpdateInstallDestination.Installer to Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, "application/vnd.android.package-archive")
+                    .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } else {
+                UpdateInstallDestination.PermissionSettings to Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + BuildConfig.APPLICATION_ID),
+                )
             }
-        } catch (error: Exception) { publish { put("phase", "ready"); put("error", error.message) } }
-        finally { finish() }
-        return status()
+            // 更新命令由 JNI 阻塞线程调用，等待主线程启动系统页面并发布结果。
+            launchUpdateAndPublish(destination, Handler(Looper.getMainLooper())::post, {
+                val activity = RelayNative.activity.get()
+                check(activity != null && RelayNative.foreground) { "请先打开 Relay 后安装更新" }
+                activity.startActivity(intent)
+            }, ::publishInstall)
+        } catch (error: Exception) {
+            publishInstall(error.message ?: OPEN_UPDATE_ERROR)
+        } finally { finish() }
     }
-    fun resumed() { if (status().optString("phase") == "installing") publish { put("phase", "ready") } }
+    private fun publishInstall(error: String?): JSONObject = publish {
+        put("phase", if (error == null) "installing" else "ready")
+        put("error", error ?: JSONObject.NULL)
+    }
+    @Synchronized fun resumed() {
+        if (current.getString("phase") == "installing") publish { put("phase", "ready") }
+    }
 }
