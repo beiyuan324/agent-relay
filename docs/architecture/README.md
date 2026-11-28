@@ -28,7 +28,7 @@ flowchart LR
 | 模块 | 入口和所有权 | 直接依赖与改动边界 |
 | --- | --- | --- |
 | 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | `native-snapshot.ts` 合并 Tauri 的应用快照和原生事件，经 `api.ts` 调用 IPC，边界类型定义在 `relay-types.ts`。导航选择和布局偏好在 WebView。 |
-| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期、快照版本和重复提交抑制。`project-catalog.ts` 管理项目目录查询和刷新。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
+| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期、快照版本和重复提交抑制。`project-catalog.ts` 管理项目目录查询和刷新。`thread-list.ts` 管理普通和归档列表的查询与分页。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
 | 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |
 | Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
 | 配对与凭据 | `src-tauri/src/pairing.rs` 负责配对命令、恢复、保存顺序和失败回滚 | `pairing/credentials.rs` 是系统凭据入口。协议与在线设备由 `relay-core` 管理。 |

@@ -7,18 +7,13 @@ import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot 
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
 import { useProjectCatalog } from "./project-catalog";
+import { useThreadList } from "./thread-list";
 import { useConversationCache } from "./conversation-cache";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
-  const [threads, setThreads] = useState<Json[]>([]);
   const [archiveExpanded, setArchiveExpanded] = useState(false);
-  const [archivedThreads, setArchivedThreads] = useState<Json[]>([]);
-  const archivedListed = useRef(archivedThreads); archivedListed.current = archivedThreads;
-  const [archivedNextCursor, setArchivedNextCursor] = useState<string | null>(null);
-  const [archivedLoading, setArchivedLoading] = useState(false);
-  const [archivedError, setArchivedError] = useState("");
   const [archiveBusy, setArchiveBusy] = useState<Record<string, boolean>>({});
   const archiveMutations = useRef(new Set<string>());
   const archiveFlags = useRef<Record<string, boolean>>({});
@@ -28,7 +23,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const resumed = useRef(new Set<string>());
   const newThreads = useRef<Record<string, Json>>({});
   const createdIds = useRef<Record<string, string>>({});
-  const listed = useRef(threads); listed.current = threads;
   const [models, setModels] = useState<Json[]>([]);
   const [environment, setEnvironment] = useState<Json | null>(null);
   const [permissions, setPermissions] = useState<Json | null>(null);
@@ -44,8 +38,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   }, []);
   const [requests, setRequests] = useState<Record<string, Json[]>>({});
   const [search, setSearch] = useState("");
-  const [nextCursor, setNextCursor] = useState<string | null>(null);
-  const [loading, setLoading] = useState(false);
   const [opening, setOpening] = useState(false);
 
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
@@ -57,9 +49,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const approvalUpdates = useRef<Record<string, Map<string, ApprovalUpdate>>>({});
   const sequence = useRef(0);
   const selection = useRef<Record<string, { id: string; archived: boolean }>>({});
-  const listDevice = useRef(device);
-  const listEpoch = useRef(0);
-  const archivedListEpoch = useRef(0);
+  const previousDevice = useRef(device);
   const openEpoch = useRef(0);
   const processEpoch = useRef<Record<string, number>>({});
   const migrated = useRef(new Set<string>());
@@ -67,6 +57,22 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const connected = useRef<ReadonlySet<string>>(new Set());
   connected.current = availableDevices || new Set(available ? [device] : []);
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
+
+  const term = search.trim();
+  const { rows: threads, updateRows: setThreads, nextCursor, loading, loadMore, invalidate: invalidateThreads } = useThreadList({
+    device, enabled: available, archived: false, term, revision: listRevision, project: projectThreadPage, onError,
+  });
+  const {
+    rows: archivedThreads, updateRows: setArchivedThreads, nextCursor: archivedNextCursor,
+    loading: archivedLoading, error: archivedError, loadMore: loadMoreArchived, retry: retryArchived, invalidate: invalidateArchived,
+  } = useThreadList({ device, enabled: available && archiveExpanded, archived: true, term, revision: listRevision, project: projectThreadPage });
+  const listed = useRef(threads); listed.current = threads;
+  const archivedListed = useRef(archivedThreads); archivedListed.current = archivedThreads;
+  const refreshThreadLists = useCallback(() => {
+    invalidateThreads();
+    invalidateArchived();
+    setListRevision(previous => previous + 1);
+  }, [invalidateArchived, invalidateThreads]);
 
   const { queues, restoredDrafts, getQueues, saveDraft, enqueue, remove, resume, pause: pauseQueue } = useNativeWorkbench(projectQueueSnapshot, onError);
   const { threads: cache, read: readCache, update: setCache, receive: receiveEvent, flush: flushEvents, checkpoint, turnsSince } = useConversationCache({
@@ -103,61 +109,40 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     });
   }, []);
 
-  const fetchList = useCallback(async (cursor: string | null = null, term = "", archived = false) => {
-    if (!active.current.available || (archived && !active.current.archiveExpanded)) return;
-    const target = active.current.device;
-    const epochs = archived ? archivedListEpoch : listEpoch;
-    const epoch = ++epochs.current;
-    const loading = archived ? setArchivedLoading : setLoading;
-    const rows = archived ? setArchivedThreads : setThreads;
-    const nextCursor = archived ? setArchivedNextCursor : setNextCursor;
-    loading(true);
-    if (archived) setArchivedError("");
-    const current = () => epoch === epochs.current && target === active.current.device && active.current.available && (!archived || active.current.archiveExpanded);
-    try {
-      const result = await call(target, "thread/list", { cursor, limit: 40, sortKey: "updated_at", archived, ...(term ? { searchTerm: term } : {}) });
-      if (!current()) return;
-      const data: Json[] = (result.data || []).map((thread: Json) => ({ ...thread, relayArchived: archived }));
-      for (const thread of data) {
-        archiveFlags.current[keyOf(target, thread.id)] = archived;
-        if (!archived) {
-          materializeThread(target, thread.id);
-          delete newThreads.current[keyOf(target, thread.id)];
-        }
+  function projectThreadPage(target: string, rows: Json[], term: string, archived: boolean) {
+    for (const thread of rows) {
+      const key = keyOf(target, thread.id);
+      archiveFlags.current[key] = archived;
+      if (!archived) {
+        materializeThread(target, thread.id);
+        delete newThreads.current[key];
       }
-      const query = term.toLocaleLowerCase();
-      const pending = archived ? [] : Object.entries(newThreads.current)
-        .filter(([key, thread]) => JSON.parse(key)[0] === target && (thread.relayHistoryPending === false || thread.relayDraft) && (!query || [thread.name, thread.preview, thread.cwd].some(value => typeof value === "string" && value.toLocaleLowerCase().includes(query))))
-        .map(([, thread]) => thread);
-      rows(previous => {
-        const listed = cursor ? [...previous, ...data.filter(thread => !previous.some(row => row.id === thread.id))] : data;
-        return [...pending, ...listed.filter(thread => !pending.some(row => row.id === thread.id))];
-      });
-      nextCursor(result.nextCursor || null);
-    } catch (error) {
-      if (current()) {
-        if (archived) setArchivedError(message(error));
-        else onErrorRef.current(message(error));
-      }
-    } finally { if (current()) loading(false); }
-  }, []);
+    }
+    if (archived) return [];
+    const query = term.toLocaleLowerCase();
+    return Object.entries(newThreads.current)
+      .filter(([key, thread]) => JSON.parse(key)[0] === target && (thread.relayHistoryPending === false || thread.relayDraft)
+        && (!query || [thread.name, thread.preview, thread.cwd].some(value => typeof value === "string" && value.toLocaleLowerCase().includes(query))))
+      .map(([, thread]) => thread);
+  }
 
   useEffect(() => {
-    const changedDevice = listDevice.current !== device;
+    const changedDevice = previousDevice.current !== device;
     if (changedDevice) {
-      listDevice.current = device;
+      previousDevice.current = device;
       const restore = selection.current[device];
       active.current = { ...active.current, selected: restore?.id || null, archiveExpanded: false };
       setArchiveExpanded(false);
-      setThreads(Object.entries(newThreads.current).filter(([key, thread]) => JSON.parse(key)[0] === device && (thread.relayHistoryPending === false || thread.relayDraft)).map(([, thread]) => thread)); setSelected(restore?.id || null); setEnvironment(null); setModels([]); setPermissions(null); setSearch(""); setNextCursor(null); setOlderCursor(null);
-      setArchivedThreads([]); setArchivedNextCursor(null); setArchivedError("");
+      setThreads(projectThreadPage(device, [], "", false));
+      setArchivedThreads([]);
+      setSelected(restore?.id || null); setEnvironment(null); setModels([]); setPermissions(null); setSearch(""); setOlderCursor(null);
     }
-    ++listEpoch.current; ++archivedListEpoch.current; ++openEpoch.current;
+    ++openEpoch.current;
     flushEvents();
     for (const key of resumed.current) if (JSON.parse(key)[0] === device) resumed.current.delete(key);
     setSessions(previous => Object.fromEntries(Object.entries(previous).map(([key, session]) =>
       [key, JSON.parse(key)[0] === device ? { ...session, ready: false } : session])));
-    setOpening(false); setLoading(false); setArchivedLoading(false);
+    setOpening(false);
     if (!available) return;
     const restore = selection.current[device];
     if (restore) void open(restore.id, restore.archived, { preserveHistory: !changedDevice });
@@ -192,20 +177,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     });
     return () => { stopped = true; if (approvalUpdates.current[target] === pendingUpdates) delete approvalUpdates.current[target]; };
   }, [device, available, environmentRevision, flushEvents]);
-
-  useEffect(() => {
-    if (!available) return;
-    const timer = window.setTimeout(() => { void fetchList(null, search.trim()); }, 250);
-    return () => window.clearTimeout(timer);
-  }, [device, available, search, listRevision, fetchList, environmentRevision]);
-
-  useEffect(() => {
-    ++archivedListEpoch.current;
-    setArchivedLoading(available && archiveExpanded); setArchivedError("");
-    if (!available || !archiveExpanded) return;
-    const timer = window.setTimeout(() => { void fetchList(null, search.trim(), true); }, 250);
-    return () => window.clearTimeout(timer);
-  }, [device, available, search, archiveExpanded, listRevision, fetchList, environmentRevision]);
 
   const open = useCallback(async (id: string, archivedHint?: boolean, options: { preserveHistory?: boolean } = {}) => {
     const target = active.current.device;
@@ -323,7 +294,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const toggleArchive = useCallback(() => {
     const expanded = !active.current.archiveExpanded;
     active.current = { ...active.current, archiveExpanded: expanded };
-    if (!expanded) { ++archivedListEpoch.current; setArchivedLoading(false); }
     setArchiveExpanded(expanded);
   }, []);
 
@@ -337,8 +307,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     setCache(previous => previous[key] ? { ...previous, [key]: { ...previous[key], relayArchived: archived } } : previous);
     if (selection.current[target]?.id === id) delete selection.current[target];
     if (target !== active.current.device) return;
-    ++listEpoch.current; ++archivedListEpoch.current;
-    setLoading(false); setNextCursor(null); setArchivedLoading(false); setArchivedNextCursor(null);
+    refreshThreadLists();
     setThreads(previous => previous.filter(thread => thread.id !== id));
     setArchivedThreads(previous => previous.filter(thread => thread.id !== id));
     if (active.current.selected === id) {
@@ -346,8 +315,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       active.current = { ...active.current, selected: null };
       setSelected(null); setOpening(false); setOlderCursor(null); setPermissions(null);
     }
-    setListRevision(previous => previous + 1);
-  }, [setCache]);
+  }, [refreshThreadLists, setArchivedThreads, setCache, setThreads]);
 
   function materializeThread(target: string, id: string) {
     const key = keyOf(target, id);
@@ -402,7 +370,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (value.method === "project/changed" || value.method === "thread/project/updated") {
       if (target === active.current.device) {
         refreshProjects(target);
-        setListRevision(previous => previous + 1);
+        refreshThreadLists();
       }
       return;
     }
@@ -426,7 +394,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (value.method === "thread/closed") resumed.current.delete(key);
     if (value.method === "turn/started") {
       materializeThread(target, id);
-      if (target === active.current.device && !newThreads.current[key] && !listed.current.some(thread => thread.id === id)) setListRevision(previous => previous + 1);
+      if (target === active.current.device && !newThreads.current[key] && !listed.current.some(thread => thread.id === id)) refreshThreadLists();
     }
     if (value.method === "thread/started" && p.thread && newThreads.current[key]) {
       const pending = newThreads.current[key];
@@ -437,7 +405,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, setCache, updateApproval, updateCommand]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, updateApproval, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -508,7 +476,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       for (const [key, thread] of pending) newThreads.current[key] = thread;
       if (pending.length) {
         setCache(previous => ({ ...Object.fromEntries(pending), ...previous }));
-        setListRevision(previous => previous + 1);
+        refreshThreadLists();
       }
     }
     for (const [draftKey, created] of Object.entries(snapshot.created)) {
@@ -541,7 +509,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         if (retained) next[key] = { ready: true };
         return next;
       });
-      if (thread.relayHistoryPending === false && target === active.current.device) setListRevision(previous => previous + 1);
+      if (thread.relayHistoryPending === false && target === active.current.device) refreshThreadLists();
     }
   }
   const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftTransition?: DraftTransition): Promise<boolean> => {
@@ -695,10 +663,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       const target = active.current.device;
       refreshTargets.current.add(target);
       setEnvironmentRevision(previous => previous + 1);
+      refreshThreadLists();
       refreshProjects(target);
     },
-    loadMore: () => fetchList(nextCursor, search.trim()),
-    loadMoreArchived: () => fetchList(archivedNextCursor, search.trim(), true),
-    retryArchived: () => fetchList(null, search.trim(), true),
+    loadMore, loadMoreArchived, retryArchived,
   };
 }

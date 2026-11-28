@@ -84,12 +84,14 @@ it("routes native workbench IPC through its adapter", () => {
   }
   expect(crossings).toEqual([]);
 });
-it("keeps project catalog RPC in its adapter", () => {
+it("keeps project and thread list RPC in their adapters", () => {
+  const owners = new Map([["relay/projects", "project-catalog.ts"], ["thread/list", "thread-list.ts"]]);
   const crossings: string[] = [];
   for (const [file, source] of modules) {
-    if (file === "project-catalog.ts") continue;
     walk(source, node => {
-      if (ts.isStringLiteralLike(node) && node.text === "relay/projects") crossings.push(file);
+      if (!ts.isStringLiteralLike(node)) return;
+      const owner = owners.get(node.text);
+      if (owner && file !== owner) crossings.push(`${file} → ${node.text}`);
     });
   }
   expect(crossings).toEqual([]);

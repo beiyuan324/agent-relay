@@ -105,6 +105,72 @@ it("only polls the visible catalog and ignores the previous device's result", as
   expect(result.current.projectCatalog).toEqual(otherDeviceCatalog);
   expect(result.current.projectsLoading).toBe(false);
 });
+it.each([false, true])("discards responses for the previous search during debounce (archived: %s)", async archived => {
+  const initial = deferred();
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/list" && params.archived === archived) {
+      return params.searchTerm ? { data: [{ id: "matching" }], nextCursor: null } : initial.promise;
+    }
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  if (archived) act(() => { result.current.toggleArchive(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+
+  act(() => { result.current.setSearch("matching"); });
+  await act(async () => { initial.resolve({ data: [{ id: "old" }], nextCursor: "old-cursor" }); });
+  const rows = () => archived ? result.current.archivedThreads : result.current.threads;
+  expect(rows()).toEqual([]);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(rows().map(thread => thread.id)).toEqual(["matching"]);
+});
+it.each([false, true])("never pages a new query with the old cursor (archived: %s)", async archived => {
+  const read = vi.fn((params: Json) => ({
+    data: [{ id: params.cursor ? "second" : params.searchTerm || "first" }],
+    nextCursor: params.cursor ? null : params.searchTerm ? "new-cursor" : "old-cursor",
+  }));
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) =>
+    method === "thread/list" && params.archived === archived ? read(params) : { data: [], requests: [] });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  if (archived) act(() => { result.current.toggleArchive(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(read).toHaveBeenCalledTimes(1);
+
+  const oldLoadMore = archived ? result.current.loadMoreArchived : result.current.loadMore;
+  act(() => { result.current.setSearch("query"); });
+  const more = () => archived ? result.current.loadMoreArchived() : result.current.loadMore();
+  await act(async () => { await oldLoadMore(); await more(); });
+  expect(read).toHaveBeenCalledTimes(1);
+
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  await act(async () => { await more(); });
+  expect(read.mock.calls.map(([params]) => [params.searchTerm, params.cursor])).toEqual([
+    [undefined, null], ["query", null], ["query", "new-cursor"],
+  ]);
+  const rows = archived ? result.current.archivedThreads : result.current.threads;
+  expect(rows.map(thread => thread.id)).toEqual(["query", "second"]);
+});
+it("invalidates an active page when a thread moves to the archive", async () => {
+  const oldPage = deferred();
+  const read = vi.fn(async (params: Json) => params.archived
+    ? { data: [{ id: "archiving" }], nextCursor: null }
+    : params.cursor ? oldPage.promise : { data: [], nextCursor: "cursor" });
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) =>
+    method === "thread/list" ? read(params) : { data: [], requests: [] });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  let page: ReturnType<typeof result.current.loadMore>;
+  act(() => { page = result.current.loadMore(); });
+  act(() => { result.current.event(event("thread/archived", { threadId: "archiving" })); });
+  await act(async () => { oldPage.resolve({ data: [{ id: "archiving" }], nextCursor: null }); await page; });
+  expect(result.current.threads).toEqual([]);
+  expect(result.current.nextCursor).toBeNull();
+
+  act(() => { result.current.toggleArchive(); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(250); });
+  expect(result.current.archivedThreads).toEqual([{ id: "archiving", relayArchived: true }]);
+});
 it("does not resurrect approvals resolved during the initial snapshot", async () => {
   const pending = deferred();
   rpc.mockImplementation(async (_device: string, method: string) => method === "relay/pending" ? pending.promise : { data: [] });
