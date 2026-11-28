@@ -80,11 +80,19 @@ impl Snapshot {
     }
 }
 #[derive(Default)]
-struct Session { synced: bool, running: bool, blocked: bool, sequence: u64, epoch: u64 }
+enum TurnActivity {
+    #[default]
+    Idle,
+    Running(Option<String>),
+}
+#[derive(Default)]
+struct Session { synced: bool, activity: TurnActivity, blocked: bool, sequence: u64, epoch: u64 }
 impl Session {
+    fn is_running(&self) -> bool { matches!(self.activity, TurnActivity::Running(_)) }
+
     fn reset(&mut self) {
         self.synced = false;
-        self.running = false;
+        self.activity = TurnActivity::Idle;
         self.blocked = false;
     }
 
@@ -349,7 +357,7 @@ impl Workbench {
         let state = self.state.lock().await;
         state.snapshot.queues.values().find(|queue| {
             queue.paused.is_none() && queue.items.first().is_some_and(|item| item.status == "queued")
-                && !state.session(&queue.device, &queue.thread_id).is_some_and(|session| session.running || session.blocked)
+                && !state.session(&queue.device, &queue.thread_id).is_some_and(|session| session.is_running() || session.blocked)
                 && (queue.device == "local" || views.iter().any(|view| view.id == queue.device && view.state == "connected" && view.peer_sharing))
         }).cloned()
     }
@@ -406,7 +414,13 @@ impl Workbench {
                         let reason = match method {
                             "turn/started" | "turn/completed" | "thread/status/changed" => {
                                 session.sequence += 1;
-                                session.running = method == "turn/started" || (method == "thread/status/changed" && params["status"]["type"] == "active");
+                                if method == "turn/started" {
+                                    session.activity = TurnActivity::Running(params["turn"]["id"].as_str().map(str::to_owned));
+                                } else if method == "thread/status/changed" && params["status"]["type"] == "active" {
+                                    if !session.is_running() { session.activity = TurnActivity::Running(None); }
+                                } else {
+                                    session.activity = TurnActivity::Idle;
+                                }
                                 if method == "turn/completed" {
                                     params["turn"]["status"].as_str().and_then(completed_turn_pause)
                                 } else { None }
@@ -448,9 +462,11 @@ impl Workbench {
             let mut state = self.state.lock().await;
             let session = state.session_mut(&queue.device, &queue.thread_id);
             ensure!(session.epoch == epoch, "连接或会话已变化，请重新读取后继续");
-            if session.sequence == sequence { session.running = response["thread"]["status"]["type"] == "active"; }
+            if session.sequence == sequence {
+                session.activity = if response["thread"]["status"]["type"] == "active" { TurnActivity::Running(None) } else { TurnActivity::Idle };
+            }
             session.synced = true;
-            if session.running { return Ok(()); }
+            if session.is_running() { return Ok(()); }
         }
         // 调度循环串行读取待办审批，仅保留这次读取可能覆盖的事件。
         self.state.lock().await.approval_read = Some(ApprovalRead {
@@ -475,7 +491,7 @@ impl Workbench {
                 return Ok(());
             }
             ensure!(session.epoch == epoch, "连接或会话已变化，请重新读取后继续");
-            if session.running { return Ok(()); }
+            if session.is_running() { return Ok(()); }
             let Some(current) = state.snapshot.queues.get_mut(&queue_key) else { return Ok(()); };
             if current.paused.is_some() { return Ok(()); }
             let Some(item) = current.items.first_mut().filter(|item| item.id == queue.items[0].id && item.status == "queued") else { return Ok(()); };
@@ -523,12 +539,16 @@ impl Workbench {
         let response = self.host.call(&queue.device, "turn/start", params).await;
         self.synchronize_events().await;
         let response = response?;
-        ensure!(response["turn"]["id"].is_string(), "未收到回合确认，请查看会话后决定是否重试");
+        let turn_id = response["turn"]["id"].as_str().ok_or_else(|| anyhow!("未收到回合确认，请查看会话后决定是否重试"))?;
         let mut state = self.state.lock().await;
         let session = state.session_mut(&queue.device, &queue.thread_id);
         ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
         let terminal = terminal_turn_status(&response["turn"]);
-        if session.sequence == sequence { session.running = terminal.is_none(); }
+        if session.sequence == sequence {
+            session.activity = if terminal.is_some() { TurnActivity::Idle } else { TurnActivity::Running(Some(turn_id.to_owned())) };
+        } else if terminal.is_some() && matches!(&session.activity, TurnActivity::Running(Some(active)) if active == turn_id) {
+            session.activity = TurnActivity::Idle;
+        }
         if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
             if let Some(created) = state.snapshot.created.get_mut(&key(&queue.device, draft_id)) {
                 created["thread"]["relayHistoryPending"] = json!(false);

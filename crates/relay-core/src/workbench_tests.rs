@@ -197,7 +197,7 @@ async fn device_events_only_modify_their_own_session_state() {
     {
         let mut state = bench.state.lock().await;
         for peer in [device, other] {
-            *state.session_mut(peer, "相同会话") = Session { synced: true, running: true, blocked: true, sequence: 4, epoch: 6 };
+            *state.session_mut(peer, "相同会话") = Session { synced: true, activity: TurnActivity::Running(None), blocked: true, sequence: 4, epoch: 6 };
         }
     }
     bench.observe(AppEvent::Codex { device: device.into(), message: json!({"method": APPROVAL_RESOLVED, "params": {"id": "approval"}}) }).await.unwrap();
@@ -205,16 +205,16 @@ async fn device_events_only_modify_their_own_session_state() {
     {
         let state = bench.state.lock().await;
         let session = &state.sessions[device]["相同会话"];
-        assert!(!session.synced && session.running && !session.blocked);
+        assert!(!session.synced && session.is_running() && !session.blocked);
         assert_eq!((session.sequence, session.epoch), (4, 7));
     }
     bench.observe(AppEvent::DeviceRemoved { id: device.into() }).await.unwrap();
     let state = bench.state.lock().await;
     let session = &state.sessions[device]["相同会话"];
-    assert!(!session.synced && !session.running && !session.blocked);
+    assert!(!session.synced && !session.is_running() && !session.blocked);
     assert_eq!((session.sequence, session.epoch), (4, 8));
     let unchanged = &state.sessions[other]["相同会话"];
-    assert!(unchanged.synced && unchanged.running && unchanged.blocked);
+    assert!(unchanged.synced && unchanged.is_running() && unchanged.blocked);
     assert_eq!((unchanged.sequence, unchanged.epoch), (4, 6));
 }
 
@@ -238,7 +238,7 @@ async fn queue_aware_commands_apply_policy_before_the_host_call() {
 }
 
 #[derive(Clone,Copy)]
-enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, ClosedAfterMigration, Lost, TerminalReply(&'static str) }
+enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, ClosedAfterMigration, Lost, TerminalReply { status: &'static str, before_reply: Option<&'static str> } }
 struct Fixture {
     host: Arc<Host>,
     bench: Arc<Workbench>,
@@ -310,7 +310,13 @@ async fn fixture(scenario:Scenario)->Fixture {
                     if matches!(scenario,Scenario::Lost){server_cancel.cancel();break;}
                     let count = recorded.lock().await.len();
                     let turn_id = format!("turn-{count}");
-                    if let (1, Scenario::TerminalReply(status)) = (count, scenario) {
+                    if let (1, Scenario::TerminalReply { status, before_reply }) = (count, scenario) {
+                        if let Some(started) = before_reply {
+                            let started_id = if started == "same" { turn_id.as_str() } else { "another-turn" };
+                            remote::send(&transport.outgoing, &mut send, &Control::Event { message: json!({
+                                "method": "turn/started", "params": {"threadId": params["threadId"], "turn": {"id": started_id, "status": "inProgress"}}
+                            }) }).await.unwrap();
+                        }
                         remote::send(&transport.outgoing, &mut send, &Control::Response {
                             id, result: Some(json!({"turn":{"id":turn_id,"status":status,"items":[]}})), error: None,
                         }).await.unwrap();
@@ -354,7 +360,7 @@ async fn native_queue_pauses_on_terminal_reply_without_waiting_for_completion_ev
         ("failed", "当前回合未正常完成，队列已暂停"),
         ("interrupted", "当前回合已停止，队列已暂停"),
     ] {
-        let f = fixture(Scenario::TerminalReply(status)).await;
+        let f = fixture(Scenario::TerminalReply { status, before_reply: None }).await;
         let queue_key = key("peer", "thread");
         for id in ["first", "second"] {
             f.bench.enqueue("peer".into(), json!({"id":"thread"}), item(id), None).await.unwrap();
@@ -365,12 +371,24 @@ async fn native_queue_pauses_on_terminal_reply_without_waiting_for_completion_ev
             let queue = &state.snapshot.queues[&queue_key];
             assert_eq!(queue.paused.as_deref(), Some(reason));
             assert_eq!(queue.items[0].status, "queued");
-            assert!(!state.session("peer", "thread").unwrap().running);
+            assert!(!state.session("peer", "thread").unwrap().is_running());
         }
         assert_eq!(f.turns.lock().await.len(), 1);
         f.bench.resume(&queue_key, None).await.unwrap();
         until(async || f.bench.snapshot().await.queues.is_empty()).await;
         assert_eq!(f.turns.lock().await.len(), 2);
+        f.cancel.cancel();
+        f.host.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn terminal_reply_only_clears_the_matching_started_turn() {
+    for (started, running) in [("same", false), ("different", true)] {
+        let f = fixture(Scenario::TerminalReply { status: "failed", before_reply: Some(started) }).await;
+        f.bench.enqueue("peer".into(), json!({"id":"thread"}), item("first"), None).await.unwrap();
+        until(async || f.bench.snapshot().await.queues.is_empty()).await;
+        assert_eq!(f.bench.state.lock().await.session("peer", "thread").unwrap().is_running(), running, "{started}");
         f.cancel.cancel();
         f.host.shutdown().await;
     }
