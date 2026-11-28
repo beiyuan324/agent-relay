@@ -3,7 +3,7 @@ import { message } from "./presentation";
 import { call } from "./api";
 import type { Json, RelayEvent } from "./relay-types";
 import type { ComposerDraft } from "./mentions";
-import { useNativeWorkbench, type DraftWrite, type NativeWorkbenchSnapshot } from "./native-workbench";
+import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
 import { EMPTY_PROJECT_CATALOG, projectCatalog, type ProjectCatalog } from "./projects";
@@ -71,7 +71,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   connected.current = availableDevices || new Set(available ? [device] : []);
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
-  const { queues, restoredDrafts, getQueues, enqueue, remove, resume, pause: pauseQueue } = useNativeWorkbench(projectQueueSnapshot, onError);
+  const { queues, restoredDrafts, getQueues, saveDraft, enqueue, remove, resume, pause: pauseQueue } = useNativeWorkbench(projectQueueSnapshot, onError);
   const { threads: cache, read: readCache, update: setCache, receive: receiveEvent, flush: flushEvents, checkpoint, turnsSince } = useConversationCache({
     selectedKey: () => {
       const { device, selected } = active.current;
@@ -529,7 +529,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (first) {
       const draftThreads = { ...snapshot.draftThreads };
       for (const [key, queue] of Object.entries(snapshot.queues)) {
-        if (queue.thread.relayDraft) draftThreads[key] = queue.thread;
+        if (queue.thread.relayDraft) draftThreads[key] ??= queue.thread;
       }
       const pending = Object.entries(draftThreads).filter(([, thread]) => thread.relayDraft);
       for (const [key, thread] of pending) newThreads.current[key] = thread;
@@ -571,7 +571,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (thread.relayHistoryPending === false && target === active.current.device) setListRevision(previous => previous + 1);
     }
   }
-  const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftWrite?: DraftWrite): Promise<boolean> => {
+  const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftTransition?: DraftTransition): Promise<boolean> => {
     const { device: target, selected: id, available } = active.current;
     if (!id || !available || !resumed.current.has(keyOf(target, id)) || archiveFlags.current[keyOf(target, id)] === true || archiveMutations.current.has(keyOf(target, id)) || !draft.text.trim()) return false;
     const key = keyOf(target, id);
@@ -580,7 +580,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const source = readCache(key);
     if (!source) return false;
     const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
-    return enqueue(target, thread, { draft, model, effort, collaborationMode, serviceTier }, draftWrite);
+    return enqueue(target, thread, { draft, model, effort, collaborationMode, serviceTier }, draftTransition);
   };
 
   const runCommand = async (method: string, params: Json = {}, expected = { device, id: selected }): Promise<Json> => {
@@ -645,10 +645,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     setCache(previous => ({ ...previous, [key]: { ...previous[key], relayServiceTier: tier } }));
   };
 
-  const removeQueued = async (id: string, restore?: { key: string; before: Promise<void> }) => {
+  const removeQueued = async (id: string, restoreDraft?: string) => {
     const { device, selected } = active.current;
     if (!selected) return;
-    return remove(keyOf(device, selected), id, restore);
+    return remove(keyOf(device, selected), id, restoreDraft);
   };
   const resumeQueue = (retryId?: string) => {
     const current = active.current;
@@ -719,7 +719,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     serviceTier: thread?.relayServiceTier as string | undefined,
     commandBusy: selected ? commandState[keyOf(device, selected)] : undefined,
     ready, resumeError: session?.resumeError, historyError: session?.historyError,
-    open, event, create, send, stop, resolve, older, restoredDrafts,
+    open, event, create, send, stop, resolve, older, restoredDrafts, saveDraft,
     refresh: () => { refreshTargets.current.add(active.current.device); setEnvironmentRevision(previous => previous + 1); },
     loadMore: () => fetchList(nextCursor, search.trim()),
     loadMoreArchived: () => fetchList(archivedNextCursor, search.trim(), true),

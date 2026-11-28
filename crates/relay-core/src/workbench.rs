@@ -161,9 +161,11 @@ impl Workbench {
     pub async fn snapshot(&self) -> Snapshot { self.state.lock().await.snapshot.clone() }
     fn store_draft(snapshot: &mut Snapshot, draft_key: String, draft: Value, thread: Option<Value>) {
         if draft["text"].as_str().is_some_and(|text| !text.is_empty()) {
-            if let Some(mut thread) = thread.filter(|thread| thread["relayDraft"] == true) {
-                thread["preview"] = draft["text"].clone();
+            if let Some(thread) = thread.filter(|thread| thread["relayDraft"] == true) {
                 snapshot.draft_threads.insert(draft_key.clone(), thread);
+            }
+            if let Some(thread) = snapshot.draft_threads.get_mut(&draft_key) {
+                thread["preview"] = draft["text"].clone();
             }
             snapshot.drafts.insert(draft_key, draft);
         } else {

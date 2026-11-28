@@ -36,22 +36,27 @@ export interface NativeWorkbenchSnapshot {
   created: Record<string, { device: string; from: string; thread: QueueThread & Json; response: Json }>;
 }
 
-export interface DraftWrite {
-  before: Promise<void>;
-  transition: { key: string; expected: ComposerDraft; next: ComposerDraft };
+export interface DraftTransition {
+  key: string;
+  expected: ComposerDraft;
+  next: ComposerDraft;
 }
 
 const emptyQueues: NativeWorkbenchSnapshot["queues"] = {};
-
-export function saveDraft(key: string, draft: ComposerDraft, thread: Json | null) {
-  return command<void>("save_draft", { key, draft, thread });
-}
 
 export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, first: boolean) => void, onError: (error: string) => void) {
   const current = useRef<Pick<NativeWorkbenchSnapshot, "revision" | "queues"> | null>(null);
   const callbacks = useRef({ project, onError });
   callbacks.current = { project, onError };
   const pendingEnqueues = useRef(new Set<string>());
+  const draftWrites = useRef(Promise.resolve());
+  const orderDraftWrite = useCallback(<T>(write: () => Promise<T>) => {
+    const result = draftWrites.current.then(write);
+    draftWrites.current = result.then(() => undefined, () => undefined);
+    return result;
+  }, []);
+  const saveDraft = useCallback((key: string, draft: ComposerDraft, thread: Json | null) =>
+    orderDraftWrite(() => command<void>("save_draft", { key, draft, thread })), [orderDraftWrite]);
   const [projection, setProjection] = useState<{ queues: NativeWorkbenchSnapshot["queues"]; restoredDrafts: NativeWorkbenchSnapshot["drafts"] | null }>({ queues: emptyQueues, restoredDrafts: null });
   const getQueues = useCallback(() => current.current?.queues ?? emptyQueues, []);
   const acceptSnapshot = useCallback((snapshot: NativeWorkbenchSnapshot) => {
@@ -85,14 +90,14 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
     };
   }, [acceptSnapshot]);
 
-  const enqueue = async (device: string, thread: QueueThread, options: Pick<QueuedMessage, "draft" | "model" | "effort" | "collaborationMode" | "serviceTier">, draftWrite?: DraftWrite) => {
+  const enqueue = async (device: string, thread: QueueThread, options: Pick<QueuedMessage, "draft" | "model" | "effort" | "collaborationMode" | "serviceTier">, draft?: DraftTransition) => {
     const draftKey = deviceKey(device, thread.relayDraftId || thread.id);
     if (pendingEnqueues.current.has(draftKey)) return false;
     pendingEnqueues.current.add(draftKey);
     try {
-      if (draftWrite) await draftWrite.before;
       const item: QueuedMessage = { ...options, id: crypto.randomUUID(), input: referenceInput(options.draft), status: "queued" };
-      acceptSnapshot(await command<NativeWorkbenchSnapshot>("queue_enqueue", { device, thread, draft: draftWrite?.transition, item }));
+      const write = () => command<NativeWorkbenchSnapshot>("queue_enqueue", { device, thread, draft, item });
+      acceptSnapshot(await (draft ? orderDraftWrite(write) : write()));
       return true;
     } catch (error) {
       callbacks.current.onError(message(error));
@@ -101,10 +106,10 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
       pendingEnqueues.current.delete(draftKey);
     }
   };
-  const remove = async (key: string, id: string, restore?: { key: string; before: Promise<void> }) => {
+  const remove = async (key: string, id: string, restoreDraft?: string) => {
     try {
-      if (restore) await restore.before;
-      return await command<QueuedMessage>("queue_remove", { key, id, restoreDraft: restore?.key });
+      const write = () => command<QueuedMessage>("queue_remove", { key, id, restoreDraft });
+      return await (restoreDraft === undefined ? write() : orderDraftWrite(write));
     } catch (error) { callbacks.current.onError(message(error)); }
   };
   const pause = useCallback((key: string, reason: string) => {
@@ -115,5 +120,5 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
     void command("queue_resume", { key, retry: retry || null }).catch(error => callbacks.current.onError(message(error)));
   };
 
-  return { ...projection, getQueues, enqueue, remove, pause, resume };
+  return { ...projection, getQueues, saveDraft, enqueue, remove, pause, resume };
 }

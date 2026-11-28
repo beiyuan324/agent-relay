@@ -34,6 +34,27 @@ async fn restores_drafts_and_pauses_unknown_submissions() {
     assert_eq!(queue.items[0].draft["mentions"][0]["path"],"/项目/a.ts");
 }
 #[tokio::test]
+async fn enqueue_updates_the_preview_of_a_remaining_temporary_draft() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("workbench.json");
+    let bench = Workbench::new(Host::new(Settings::default()), Some(path.clone())).unwrap();
+    let draft_key = key("peer", "draft");
+    let thread = json!({"id":"draft","cwd":"/draft-project","relayDraft":true});
+    let expected = json!({"text":"/ 继续写这段草稿","mentions":[]});
+    let remaining = json!({"text":"继续写这段草稿","mentions":[]});
+    bench.save_draft(draft_key.clone(), expected.clone(), Some(thread.clone())).await.unwrap();
+
+    let changes = DraftTransition { key: draft_key.clone(), expected, next: remaining.clone() };
+    bench.enqueue("peer".into(), thread, item("queued"), Some(changes)).await.unwrap();
+
+    let restored = Workbench::new(Host::new(Settings::default()), Some(path)).unwrap().snapshot().await;
+    assert_eq!(restored.drafts[&draft_key], remaining);
+    assert_eq!(restored.draft_threads[&draft_key]["preview"], remaining["text"]);
+    assert_eq!(restored.draft_threads[&draft_key]["cwd"], "/draft-project");
+    assert_eq!(restored.queues[&draft_key].items[0].id, "queued");
+}
+
+#[tokio::test]
 async fn failed_persistence_does_not_accept_or_send_the_message() {
     let dir=tempfile::tempdir().unwrap();
     let path=dir.path().join("workbench.json");

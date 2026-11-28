@@ -178,15 +178,58 @@ it("does not let a late enqueue response overwrite a newer queue event", async (
   expect(result.current.queue).toEqual([]);
   expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
 });
+it("orders draft saves, enqueue transitions and queue restores even after a failed save", async () => {
+  const firstSave = deferred<void>();
+  const enqueueReply = deferred<NativeWorkbenchSnapshot>();
+  const restoreReply = deferred<QueuedMessage>();
+  const failure = new Error("草稿保存失败");
+  const next = { text: "新的草稿", mentions: [] };
+  const transition = { key: queueKey, expected: queuedItem.draft, next };
+  ipc.mockImplementation((method: string, args: Json) => {
+    if (method === "save_draft") return args.draft === next ? Promise.resolve() : firstSave.promise.then(() => { throw failure; });
+    if (method === "queue_enqueue") return enqueueReply.promise;
+    if (method === "queue_remove") return restoreReply.promise;
+    return Promise.resolve(emptySnapshot);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  ipc.mockClear();
+
+  let saved!: Promise<unknown>;
+  let sent!: Promise<boolean>;
+  let restored!: ReturnType<typeof result.current.removeQueued>;
+  let updated!: Promise<void>;
+  await act(async () => {
+    saved = result.current.saveDraft(queueKey, queuedItem.draft, null).catch(error => error);
+    sent = result.current.send(queuedItem.draft, "", "", undefined, undefined, transition);
+    restored = result.current.removeQueued(queuedItem.id, queueKey);
+    updated = result.current.saveDraft(queueKey, next, null);
+  });
+  expect(ipc.mock.calls.map(([method]) => method)).toEqual(["save_draft"]);
+
+  await act(async () => { firstSave.resolve(); expect(await saved).toBe(failure); });
+  expect(ipc.mock.calls.map(([method]) => method)).toEqual(["save_draft", "queue_enqueue"]);
+  expect(ipc.mock.lastCall?.[1].draft).toBe(transition);
+
+  await act(async () => { enqueueReply.resolve(emptySnapshot); expect(await sent).toBe(true); });
+  expect(ipc.mock.lastCall).toEqual(["queue_remove", { key: queueKey, id: queuedItem.id, restoreDraft: queueKey }]);
+
+  await act(async () => { restoreReply.resolve(queuedItem); expect(await restored).toBe(queuedItem); await updated; });
+  expect(ipc.mock.calls.map(([method]) => method)).toEqual(["save_draft", "queue_enqueue", "queue_remove", "save_draft"]);
+});
+
 it("restores the first draft snapshot and remaps the selected draft after native creation", async () => {
   const draftKey = JSON.stringify(["local", "draft"]);
-  const draftThread = { id: "draft", cwd: "project", relayDraft: true, relayDraftId: "draft", relayHistoryPending: true };
-  ipc.mockResolvedValue({ ...emptySnapshot, drafts: { [draftKey]: queuedItem.draft }, draftThreads: { [draftKey]: draftThread } });
+  const draftThread = { id: "draft", cwd: "project", relayDraft: true, relayDraftId: "draft", relayHistoryPending: true, preview: queuedItem.draft.text };
+  const queuedDraft = { ...threadQueue, threadId: "draft", thread: { ...draftThread, preview: "入队时的旧预览" } };
+  ipc.mockResolvedValue({ ...emptySnapshot, drafts: { [draftKey]: queuedItem.draft }, draftThreads: { [draftKey]: draftThread }, queues: { [draftKey]: queuedDraft } });
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();
   expect(result.current.restoredDrafts?.[draftKey]).toEqual(queuedItem.draft);
   await act(async () => { await result.current.open("draft"); });
   expect(result.current.thread?.relayDraft).toBe(true);
+  expect(result.current.thread?.preview).toBe(queuedItem.draft.text);
   const thread = { ...draftThread, id: "thread", relayDraft: false };
   act(() => {
     publishQueue({ revision: 2, created: { [draftKey]: { device: "local", from: "draft", thread, response: { model: "m" } } } });

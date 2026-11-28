@@ -47,7 +47,7 @@ flowchart LR
 | 连接、对端身份、对端共享 | `Host` 的 peer／connection | 从加密连接及审批事件派生 `DeviceView`。`Host` 发布设备移除和连接替换，原生队列与界面消费同一条事件流。Worker 的注册状态用于路由。 |
 | 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex；Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列自行向执行端确认是否可发。 |
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
-| 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |
+| 正在编辑的草稿和文本选择 | WebView Composer | Android 草稿保存、入队和移回编辑由 `native-workbench.ts` 排序。Rust 原子保存可恢复的草稿正文和临时会话预览，并按入队时的预期内容决定是否消费旧稿。 |
 | 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好。根界面向 Composer 传入当前布局。原生系统负责窗口、输入法、通知及更新安装。 |
 | Android 后台连接 | `RelayNative` 的后台开关与 Android 服务生命周期 | Activity 提交界面可见性，Rust 运行时提供已恢复的配对状态。服务前台通知和系统权限由 Android 管理。 |
 | 运行时诊断 | Tauri 记录最近 100 条诊断，按来源保留设备归属 | `relay:event` 更新前台显示，原生快照用于重连和回前台。启动阶段及开发者日志由系统记录。 |

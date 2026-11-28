@@ -5,9 +5,8 @@ import type { Json } from "./relay-types";
 import { useNativeSnapshot, type RelayDisplayError } from "./native-snapshot";
 import { deviceStateLabel, relativeTime, threadTitle, message } from "./presentation";
 import { useWorkbench } from "./workbench";
-import { saveDraft } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
-import { deviceKey as projectKey } from "./workbench-state";
+import { deviceKey } from "./workbench-state";
 import { updateProgress, useUpdates } from "./updates";
 import { groupProjectThreads, type CodexProject, type ProjectGroup } from "./projects";
 import { WindowTitlebar } from "./WindowTitlebar";
@@ -181,10 +180,9 @@ export default function App() {
   const groupProjects = useMemo(() => groupProjectThreads(workbench.threads, workbench.projectCatalog, workbench.search), [workbench.threads, workbench.projectCatalog, workbench.search]);
   const archivedGroups = useMemo(() => groupProjectThreads(workbench.archivedThreads, workbench.projectCatalog, workbench.search).filter(group => group.threads.length), [workbench.archivedThreads, workbench.projectCatalog, workbench.search]);
   const projects = workbench.projectCatalog.data;
-  const key = JSON.stringify([deviceId, workbench.thread?.relayDraftId || workbench.selected || ""]);
+  const key = deviceKey(deviceId, workbench.thread?.relayDraftId || workbench.selected || "");
   const draftsRestored = useRef(false);
   const savedDrafts = useRef(new Map<string, ComposerDraft>());
-  const draftSaves = useRef(Promise.resolve());
   const editingQueueRef = useRef<string | null>(null);
   const [editingQueue, setEditingQueue] = useState<string | null>(null);
   useEffect(() => {
@@ -199,8 +197,9 @@ export default function App() {
       if (savedDrafts.current.get(draftKey) === value) continue;
       savedDrafts.current.set(draftKey, value);
       const thread = draftKey === key && workbench.thread?.relayDraft ? workbench.thread : null;
-      draftSaves.current = draftSaves.current.then(() => saveDraft(draftKey, value, thread)).catch(error => {
-        savedDrafts.current.delete(draftKey); setError(message(error));
+      void workbench.saveDraft(draftKey, value, thread).catch(error => {
+        if (savedDrafts.current.get(draftKey) === value) savedDrafts.current.delete(draftKey);
+        setError(message(error));
       });
     }
   }, [drafts]);
@@ -308,13 +307,8 @@ export default function App() {
     return { ...command, disabledReason };
   }), [deviceId, promptCatalog, persisted, occupied, planPreset, modeCatalog.error, fastTier, efforts.length, workbench.models.length, workbench.mode, workbench.requests, workbench.selected, workbench.commandBusy]);
   const consumeDraft = (sent: ComposerDraft, draftKey: string, next = EMPTY_DRAFT) => setDrafts(previous => previous[draftKey] === sent ? { ...previous, [draftKey]: next } : previous);
-  const enqueueDraft = (input: ComposerDraft, sent: ComposerDraft, next: ComposerDraft, mode?: "default" | "plan") => {
-    const pending = workbench.send(input, effectiveModel, effort, mode, workbench.serviceTier, android ? {
-      before: draftSaves.current, transition: { key, expected: sent, next },
-    } : undefined);
-    if (android) draftSaves.current = Promise.all([draftSaves.current, pending]).then(() => {});
-    return pending;
-  };
+  const enqueueDraft = (input: ComposerDraft, sent: ComposerDraft, next: ComposerDraft, mode?: "default" | "plan") =>
+    workbench.send(input, effectiveModel, effort, mode, workbench.serviceTier, android ? { key, expected: sent, next } : undefined);
   const togglePlan = () => {
     if (!planPreset && workbench.mode !== "plan") { setError("执行电脑未提供计划模式，请等待模式目录加载或升级 Codex。"); return; }
     workbench.setMode(workbench.mode === "plan" ? "default" : "plan");
@@ -448,7 +442,7 @@ export default function App() {
     editingQueueRef.current = key;
     setEditingQueue(key);
     try {
-      const item = await workbench.removeQueued(id, android ? { key, before: draftSaves.current } : undefined);
+      const item = await workbench.removeQueued(id, android ? key : undefined);
       if (!item) return;
       if (android) savedDrafts.current.set(key, item.draft);
       setDrafts(previous => ({ ...previous, [key]: item.draft }));
@@ -500,11 +494,11 @@ export default function App() {
     if (project && !project.native) throw new Error("此版本 Codex 不支持保存原生项目归属，请升级 Codex 后在项目中新建会话。");
     const target = deviceId;
     creatingThread.current = true;
-    setCreatingProjectKey(projectKey(target, project?.id || "unassigned"));
+    setCreatingProjectKey(deviceKey(target, project?.id || "unassigned"));
     try {
       await workbench.create(cwd, model, target, project?.id);
       setMobilePage("conversation");
-      setCollapsedProjects(previous => { const next = { ...previous, [projectKey(target, project?.id || "unassigned")]: false }; if (project) for (const root of project.rootPaths) delete next[projectKey(target, root)]; return next; });
+      setCollapsedProjects(previous => { const next = { ...previous, [deviceKey(target, project?.id || "unassigned")]: false }; if (project) for (const root of project.rootPaths) delete next[deviceKey(target, root)]; return next; });
     } finally {
       creatingThread.current = false;
       setCreatingProjectKey(null);
@@ -521,8 +515,8 @@ export default function App() {
   const renderProjectGroups = (groups: ProjectGroup[], archived: boolean) => groups.map(group => {
     const { threads } = group;
     const cwd = group.rootPaths[0];
-    const key = projectKey(deviceId, archived ? `archived:${group.id}` : group.id);
-    const savedCollapse = collapsedProjects[key] ?? (!archived && group.rootPaths.some(root => collapsedProjects[projectKey(deviceId, root)]));
+    const key = deviceKey(deviceId, archived ? `archived:${group.id}` : group.id);
+    const savedCollapse = collapsedProjects[key] ?? (!archived && group.rootPaths.some(root => collapsedProjects[deviceKey(deviceId, root)]));
     const collapsed = !searching && !!savedCollapse;
     const listId = `project-${encodeURIComponent(key)}`;
     const projectTitle = group.rootPaths.length ? `${group.name}\n${group.rootPaths.join("\n")}` : "未归属于 Codex 项目的会话";
@@ -532,7 +526,7 @@ export default function App() {
         {searching ? <h2 className="project-title" title={projectTitle}>{projectName}</h2> : (
           <button className="project-toggle" title={projectTitle} aria-expanded={!collapsed} aria-controls={listId} onClick={() => setCollapsedProjects(previous => {
             const next = { ...previous, [key]: !collapsed };
-            if (!archived) for (const root of group.rootPaths) delete next[projectKey(deviceId, root)];
+            if (!archived) for (const root of group.rootPaths) delete next[deviceKey(deviceId, root)];
             return next;
           })}>
             <ChevronRight size={12} className={collapsed ? "" : "expanded"} aria-hidden="true" />{projectName}
