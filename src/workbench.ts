@@ -6,7 +6,7 @@ import type { ComposerDraft } from "./mentions";
 import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
-import { EMPTY_PROJECT_CATALOG, projectCatalog, type ProjectCatalog } from "./projects";
+import { useProjectCatalog } from "./project-catalog";
 import { useConversationCache } from "./conversation-cache";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
@@ -50,10 +50,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
 
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [environmentRevision, setEnvironmentRevision] = useState(0);
-  const [projectRevision, setProjectRevision] = useState(0);
-  const [projectState, setProjectState] = useState<{ device: string; value: ProjectCatalog }>({ device, value: EMPTY_PROJECT_CATALOG });
-  const [projectsLoading, setProjectsLoading] = useState(false);
-  const [projectsError, setProjectsError] = useState("");
+  const { catalog: projectCatalog, loading: projectsLoading, error: projectsError, refresh: refreshProjects } = useProjectCatalog(device, available);
   const refreshTargets = useRef(new Set<string>());
   const active = useRef({ device, selected, available, archiveExpanded });
   active.current = { device, selected, available, archiveExpanded };
@@ -105,34 +102,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       return { ...previous, [target]: requests };
     });
   }, []);
-
-  useEffect(() => {
-    if (!available) { setProjectsLoading(false); setProjectsError(""); return; }
-    let stopped = false, fetching = false;
-    const target = device;
-    const load = async () => {
-      if (fetching || stopped) return;
-      fetching = true;
-      setProjectsLoading(true);
-      try {
-        const value = projectCatalog(await call(target, "relay/projects", {}));
-        if (!stopped) {
-          setProjectState(previous => previous.device === target && JSON.stringify(previous.value) === JSON.stringify(value) ? previous : { device: target, value });
-          setProjectsError("");
-        }
-      } catch (error) {
-        if (!stopped) setProjectsError("无法同步 Codex 项目：" + message(error));
-      } finally {
-        fetching = false;
-        if (!stopped) setProjectsLoading(false);
-      }
-    };
-    void load();
-    const focus = () => { if (document.visibilityState === "visible") void load(); };
-    const timer = window.setInterval(focus, 30000);
-    window.addEventListener("focus", focus);
-    return () => { stopped = true; window.clearInterval(timer); window.removeEventListener("focus", focus); };
-  }, [device, available, environmentRevision, projectRevision]);
 
   const fetchList = useCallback(async (cursor: string | null = null, term = "", archived = false) => {
     if (!active.current.available || (archived && !active.current.archiveExpanded)) return;
@@ -432,7 +401,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
     if (value.method === "project/changed" || value.method === "thread/project/updated") {
       if (target === active.current.device) {
-        setProjectRevision(previous => previous + 1);
+        refreshProjects(target);
         setListRevision(previous => previous + 1);
       }
       return;
@@ -468,7 +437,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, setCache, updateApproval, updateCommand]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, setCache, updateApproval, updateCommand]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -709,8 +678,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const selectedQueue = selected ? queues[keyOf(device, selected)] : undefined;
   return {
     threads, selected, thread, models, environment, permissions, requests: requests[device] || [],
-    projectCatalog: projectState.device === device ? projectState.value : EMPTY_PROJECT_CATALOG,
-    projectsLoading, projectsError,
+    projectCatalog, projectsLoading, projectsError,
     archivedThreads, archivedNextCursor, archivedLoading, archivedError, archiveExpanded, toggleArchive,
     changeArchive, archiveReason,
     isArchiveBusy: (id: string) => !!archiveBusy[keyOf(device, id)],
@@ -723,7 +691,12 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     commandBusy: selected ? commandState[keyOf(device, selected)] : undefined,
     ready, resumeError: session?.resumeError, historyError: session?.historyError,
     open, event, create, send, stop, resolve, older, restoredDrafts, saveDraft,
-    refresh: () => { refreshTargets.current.add(active.current.device); setEnvironmentRevision(previous => previous + 1); },
+    refresh: () => {
+      const target = active.current.device;
+      refreshTargets.current.add(target);
+      setEnvironmentRevision(previous => previous + 1);
+      refreshProjects(target);
+    },
     loadMore: () => fetchList(nextCursor, search.trim()),
     loadMoreArchived: () => fetchList(archivedNextCursor, search.trim(), true),
     retryArchived: () => fetchList(null, search.trim(), true),

@@ -53,6 +53,58 @@ it("invalidates installation detection only for the explicitly refreshed device"
   await settle();
   expect(rpc.mock.calls.filter(([, method]) => method === "relay/environment").at(-1)?.[2]).toEqual({ refresh: false });
 });
+function catalogWithProject(name: string) {
+  return {
+    data: [{ id: name, name, rootPaths: ["/project"], native: true }],
+    assignments: {}, workspaceRootHints: {}, legacyAssignments: false, nativeProjects: true,
+  };
+}
+it("coalesces project events and manual refresh behind the active catalog read", async () => {
+  const first = deferred(), newest = deferred();
+  const read = vi.fn().mockReturnValueOnce(first.promise).mockReturnValueOnce(newest.promise);
+  rpc.mockImplementation(async (_device: string, method: string) => method === "relay/projects" ? read() : { data: [], requests: [] });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  act(() => { result.current.event(event("project/changed")); });
+  act(() => { result.current.refresh(); });
+  act(() => { result.current.event(event("thread/project/updated")); });
+  expect(read).toHaveBeenCalledTimes(1);
+
+  await act(async () => { first.resolve(catalogWithProject("已过期的项目")); });
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(result.current.projectCatalog.data).toEqual([]);
+  expect(result.current.projectsLoading).toBe(true);
+
+  const latest = catalogWithProject("最新项目");
+  await act(async () => { newest.resolve(latest); });
+  expect(result.current.projectCatalog).toEqual(latest);
+  expect(result.current.projectsLoading).toBe(false);
+});
+it("only polls the visible catalog and ignores the previous device's result", async () => {
+  const initial = deferred(), oldPoll = deferred();
+  const firstDevice = vi.fn().mockReturnValueOnce(initial.promise).mockReturnValueOnce(oldPoll.promise);
+  const otherDeviceCatalog = catalogWithProject("另一台设备的项目");
+  rpc.mockImplementation(async (device: string, method: string) => {
+    if (method !== "relay/projects") return { data: [], requests: [] };
+    return device === "local" ? firstDevice() : otherDeviceCatalog;
+  });
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+  const { result, rerender } = renderHook(({ device }) => useWorkbench(device, true, vi.fn()), { initialProps: { device: "local" } });
+  await act(async () => { initial.resolve(catalogWithProject("本机项目")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(firstDevice).toHaveBeenCalledTimes(1);
+
+  visibility.mockReturnValue("visible");
+  act(() => { window.dispatchEvent(new Event("focus")); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+  expect(firstDevice).toHaveBeenCalledTimes(2);
+
+  rerender({ device: "remote" });
+  await settle();
+  expect(result.current.projectCatalog).toEqual(otherDeviceCatalog);
+  await act(async () => { oldPoll.resolve(catalogWithProject("迟到的本机项目")); });
+  expect(result.current.projectCatalog).toEqual(otherDeviceCatalog);
+  expect(result.current.projectsLoading).toBe(false);
+});
 it("does not resurrect approvals resolved during the initial snapshot", async () => {
   const pending = deferred();
   rpc.mockImplementation(async (_device: string, method: string) => method === "relay/pending" ? pending.promise : { data: [] });

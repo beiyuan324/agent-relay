@@ -84,6 +84,16 @@ it("routes native workbench IPC through its adapter", () => {
   }
   expect(crossings).toEqual([]);
 });
+it("keeps project catalog RPC in its adapter", () => {
+  const crossings: string[] = [];
+  for (const [file, source] of modules) {
+    if (file === "project-catalog.ts") continue;
+    walk(source, node => {
+      if (ts.isStringLiteralLike(node) && node.text === "relay/projects") crossings.push(file);
+    });
+  }
+  expect(crossings).toEqual([]);
+});
 it("keeps shared UI and data types independent of native IPC and feature dialogs", () => {
   const platformImports = new Set(["@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/plugin-clipboard-manager"]);
   const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx"]);
