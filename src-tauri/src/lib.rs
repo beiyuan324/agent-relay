@@ -332,6 +332,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn product_version_drives_tauri_and_matches_package_metadata() {
+        let package: Value = serde_json::from_str(include_str!("../../package.json")).unwrap();
+        let npm_lock: Value = serde_json::from_str(include_str!("../../package-lock.json")).unwrap();
+        let config: Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let version = package["version"].as_str().unwrap();
+        assert_eq!(config["version"], "../package.json");
+        assert_eq!(npm_lock["version"], version);
+        assert_eq!(npm_lock["packages"][""]["version"], version);
+        assert_eq!(env!("CARGO_PKG_VERSION"), version);
+        let context: tauri::Context<tauri::Wry> = tauri::generate_context!();
+        assert_eq!(context.package_info().version.to_string(), version);
+    }
+
+    #[test]
     fn settings_path_preserves_platform_layouts() {
         let root=PathBuf::from("用户 配置");
         for (platform, suffix) in [

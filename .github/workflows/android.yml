@@ -54,23 +54,41 @@ jobs:
           npm run tauri -- android build --target aarch64 --apk --ci
       - name: Collect APK and update metadata
         run: |
-          mkdir -p android-artifacts
-          RELAY_VERSION=$(node -p "JSON.parse(require('fs').readFileSync('package.json','utf8')).version")
-          export RELAY_VERSION
-          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "android-artifacts/Relay_${RELAY_VERSION}_arm64.apk"
-          python3 - <<'PY'
-          import hashlib, json, os, pathlib
-          version = os.environ["RELAY_VERSION"]
-          apk = pathlib.Path(f"android-artifacts/Relay_{version}_arm64.apk")
-          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-          parts = [int(part) for part in version.split(".")]
-          code = parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
-          manifest = {"appId": "app.agentrelay.mobile", "version": version, "versionCode": code, "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/{apk.name}", "sha256": digest, "notes": ""}
+          source_apk=src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --verbose --print-certs "$source_apk"
+          "$tools/zipalign" -c -P 16 -v 4 "$source_apk"
+          python3 - "$source_apk" "$tools/aapt2" <<'PY'
+          import hashlib, json, os, pathlib, re, shutil, subprocess, sys
+
+          source, aapt2 = sys.argv[1:]
+          badging = subprocess.check_output([aapt2, "dump", "badging", source], encoding="utf-8")
+          package = re.search(r"^package: name='([^']+)' versionCode='([0-9]+)' versionName='([^']+)'", badging, re.MULTILINE)
+          if not package:
+              raise SystemExit("Cannot read package name or version from APK")
+          app_id, version_code, version = package.groups()
+          expected_id = json.loads(pathlib.Path("src-tauri/tauri.android.conf.json").read_text(encoding="utf-8"))["identifier"]
+          expected_version = json.loads(pathlib.Path("package.json").read_text(encoding="utf-8"))["version"]
+          if (app_id, version) != (expected_id, expected_version):
+              raise SystemExit(f"APK is {app_id} {version}, expected {expected_id} {expected_version}")
+
+          directory = pathlib.Path("android-artifacts")
+          directory.mkdir(exist_ok=True)
+          apk = directory / f"Relay_{version}_arm64.apk"
+          shutil.copyfile(source, apk)
+          with apk.open("rb") as file:
+              digest = hashlib.file_digest(file, "sha256").hexdigest()
+          manifest = {
+              "appId": app_id,
+              "version": version,
+              "versionCode": int(version_code),
+              "url": f"https://github.com/{os.environ['GITHUB_REPOSITORY']}/releases/download/v{version}/{apk.name}",
+              "sha256": digest,
+              "notes": "",
+          }
           apk.with_name("android-latest.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
           apk.with_name("SHA256SUMS-android.txt").write_text(f"{digest}  {apk.name}\n", encoding="utf-8")
           PY
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose --print-certs android-artifacts/*.apk
-          "$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 -v 4 android-artifacts/*.apk
       - uses: actions/upload-artifact@v4
         with:
           name: Relay-Android-arm64

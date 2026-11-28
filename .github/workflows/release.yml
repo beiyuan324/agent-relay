@@ -45,7 +45,8 @@ jobs:
           $relayConfig = Get-Content -LiteralPath src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
           $relayCargo = Get-Content -LiteralPath Cargo.toml -Raw
           $relayWorkspace = [regex]::Match($relayCargo, '(?s)\[workspace\.package\]\s*version\s*=\s*"([^"]+)"')
-          if ($env:RELAY_RELEASE_TAG -ne "v$($relayPackage.version)" -or $relayConfig.version -ne $relayPackage.version -or $relayWorkspace.Groups[1].Value -ne $relayPackage.version) {
+          $relayTauriVersion = if ($relayConfig.version -eq "../package.json") { $relayPackage.version } else { $relayConfig.version }
+          if ($env:RELAY_RELEASE_TAG -ne "v$($relayPackage.version)" -or $relayTauriVersion -ne $relayPackage.version -or $relayWorkspace.Groups[1].Value -ne $relayPackage.version) {
             throw "Release tag and app versions must match"
           }
           if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
