@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "../src/App";
 import type { NativeWorkbenchSnapshot, QueuedMessage } from "../src/native-workbench";
@@ -202,6 +202,47 @@ it("resolves the host default to a concrete model only when the mode requires it
 
   expect(modelSelect().value).toBe("");
   expect(await enqueueDraft("先制定计划")).toMatchObject({ model: "alpha", effort: "", collaborationMode: "plan" });
+});
+
+it("keeps the thread and refresh flag on every app catalog page, including filtered pages", async () => {
+  const read = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] !== "app/list") return read(...args);
+    const { cursor } = args[2];
+    if (!cursor) return { data: [{ id: "private", name: "不可引用", isAccessible: false }], nextCursor: "next" };
+    return { data: [
+      { id: "disabled", name: "已停用", isAccessible: true, isEnabled: false },
+      { id: "app://calendar", name: "日历", isAccessible: true },
+    ] };
+  });
+  await openFirstThread();
+  await act(async () => { fireEvent.change(composer(), { target: { value: "@" } }); });
+  fireEvent.click(screen.getByRole("button", { name: "应用", exact: true }));
+  const options = within(screen.getByRole("listbox", { name: "选择引用" })).getAllByRole("option");
+  expect(options.map(item => item.getAttribute("aria-label"))).toEqual(["应用：日历，已连接的应用"]);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "刷新引用列表" })); });
+  expect(rpc.mock.calls.filter(([, method]) => method === "app/list")).toEqual([false, true].flatMap(forceRefetch => [
+    ["local", "app/list", { cursor: null, limit: 100, threadId: "first", forceRefetch }],
+    ["local", "app/list", { cursor: "next", limit: 100, threadId: "first", forceRefetch }],
+  ]));
+});
+
+it("shows MCP servers across pages requested for the active persisted thread", async () => {
+  const read = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] !== "mcpServerStatus/list") return read(...args);
+    return args[2].cursor ? { data: [{ name: "第二个服务" }], nextCursor: null }
+      : { data: [{ name: "第一个服务" }], nextCursor: "next" };
+  });
+  await openFirstThread();
+  expect(await enqueueDraft("/mcp")).toBeUndefined();
+  expect(screen.getByRole("dialog", { name: "MCP 服务状态" })).toBeTruthy();
+  expect(screen.getByText("第一个服务")).toBeTruthy();
+  expect(screen.getByText("第二个服务")).toBeTruthy();
+  expect(rpc.mock.calls.filter(([, method]) => method === "mcpServerStatus/list")).toEqual([
+    ["local", "mcpServerStatus/list", { cursor: null, limit: 100, threadId: "first" }],
+    ["local", "mcpServerStatus/list", { cursor: "next", limit: 100, threadId: "first" }],
+  ]);
 });
 
 it("uses the same usable skill and description from the menu and slash command", async () => {

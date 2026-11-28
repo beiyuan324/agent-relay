@@ -17,6 +17,7 @@ import { ContextUsage } from "./ContextUsage";
 import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./mentions";
 import { resolveComposerModel } from "./composer-model";
 import { readSkillCatalog } from "./skill-catalog";
+import { readMcpCatalog } from "./executor-catalog";
 import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
@@ -369,16 +370,7 @@ export default function App() {
         state.info = { deviceName, "会话 ID": workbench.selected, "执行电脑": deviceName, "项目路径": workbench.thread?.cwd || "未指定", "模型": modelForTurn(workbench.collaborationMode) || modelLabel, "推理强度": effortLabel, "协作模式": workbench.mode === "plan" ? "计划模式" : "默认模式", "审批策略": typeof workbench.permissions?.approvalPolicy === "string" ? workbench.permissions.approvalPolicy : "未提供", "沙箱": workbench.permissions?.sandbox?.type || "未提供", "上下文用量": workbench.thread?.tokenUsage?.last?.totalTokens ?? workbench.thread?.tokenUsage?.total?.totalTokens ?? "未提供", "上下文窗口": workbench.thread?.tokenUsage?.modelContextWindow ?? "未提供" };
         state.load = () => call(scope.device, "account/rateLimits/read");
       }
-      if (kind === "mcp") state.load = async () => {
-        const data: Json[] = [], seen = new Set<string>(); let cursor: string | null = null;
-        do {
-          const page: Json = await call(scope.device, "mcpServerStatus/list", { limit: 100, cursor, ...(persisted ? { threadId: scope.id } : {}) });
-          if (!Array.isArray(page.data)) throw new Error("执行电脑返回的 MCP 列表无效");
-          data.push(...page.data); cursor = page.nextCursor || null;
-          if (cursor && seen.has(cursor)) throw new Error("MCP 分页未能继续"); if (cursor) seen.add(cursor);
-        } while (cursor && data.length < 1000);
-        return { data };
-      };
+      if (kind === "mcp") state.load = () => readMcpCatalog(scope.device, persisted ? scope.id : undefined);
       if (kind === "goal") state.load = () => call(scope.device, "thread/goal/get", { threadId: scope.id });
       setCommandDialog(state); consume();
     } catch (error) { setError(message(error)); }

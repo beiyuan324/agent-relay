@@ -8,6 +8,7 @@ import { isThreadApproval } from "./approvals";
 import { useProjectCatalog } from "./project-catalog";
 import { useThreadList } from "./thread-list";
 import { readThreadHistory, readTurnPage } from "./thread-history";
+import { readModelCatalog } from "./executor-catalog";
 import { useConversationCache } from "./conversation-cache";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
@@ -183,16 +184,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     approvalUpdates.current[target] = pendingUpdates;
     void Promise.allSettled([
       call(target, "relay/environment", { refresh }).then(result => { if (current()) setEnvironment(result); }),
-      (async () => {
-        let cursor: string | null = null;
-        const all: Json[] = [];
-        do {
-          const result: Json = await call(target, "model/list", { limit: 100, cursor });
-          all.push(...(result.data || []));
-          cursor = result.nextCursor || null;
-        } while (cursor && all.length < 1000 && current());
-        if (current()) setModels(all);
-      })(),
+      readModelCatalog(target, current).then(rows => { if (current()) setModels(rows); }),
       call(target, "relay/pending").then(result => {
         if (current()) setRequests(previous => ({ ...previous, [target]: mergeApprovals(result.requests || [], pendingUpdates, pendingStartedAt) }));
       }).finally(() => { if (approvalUpdates.current[target] === pendingUpdates) delete approvalUpdates.current[target]; }),

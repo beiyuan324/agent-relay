@@ -8,6 +8,7 @@ import { editDraft, fileTarget, insertMention, matchesMention, mentionTrigger, r
 
 import { matchesCommand, slashTrigger, type SlashCommand } from "./slash-commands";
 import { readSkillCatalog } from "./skill-catalog";
+import { readAppCatalog } from "./executor-catalog";
 
 const labels: Record<MentionKind, string> = { file: "文件", directory: "目录", skill: "技能", app: "应用" };
 const tabs = [{ id: "all", label: "全部" }, { id: "files", label: "文件" }, { id: "apps", label: "应用" }] as const;
@@ -15,24 +16,6 @@ type Tab = typeof tabs[number]["id"];
 type Catalog = { apps: MentionTarget[]; skills: MentionTarget[]; errors: string[]; loading: boolean };
 function TargetIcon({ kind }: { kind: MentionKind }) {
   return kind === "app" ? <Blocks size={16} /> : kind === "skill" ? <Sparkles size={16} /> : kind === "directory" ? <Folder size={16} /> : <File size={16} />;
-}
-async function availableApps(device: string, threadId: string, refresh: boolean, stopped: () => boolean): Promise<MentionTarget[]> {
-  const apps: MentionTarget[] = [], seen = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const result: Json = await call(device, "app/list", { cursor, limit: 100, ...(threadId ? { threadId } : {}), forceRefetch: refresh });
-    if (stopped()) return [];
-    if (!Array.isArray(result.data)) throw new Error("Codex 返回了无效的应用列表");
-    for (const app of result.data) {
-      if (!app.isAccessible || app.isEnabled === false || typeof app.id !== "string" || typeof app.name !== "string") continue;
-      const path = app.id.startsWith("app://") ? app.id : "app://" + app.id;
-      apps.push({ kind: "app", name: app.name, label: app.name, path, detail: app.description || "已连接的应用" });
-    }
-    cursor = result.nextCursor || null;
-    if (cursor && seen.has(cursor)) throw new Error("应用列表分页未能继续，请刷新后重试");
-    if (cursor) seen.add(cursor);
-  } while (cursor && apps.length < 1000 && !stopped());
-  return apps;
 }
 
 export function MentionComposer({ compact, device, threadId, cwd, deviceName, enabled, readOnly, draft, onChange, inputRef, onSend, placeholder, commands = [], commandError, onCommand, onTogglePlan }: {
@@ -101,7 +84,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
     let stopped = false;
     setCatalog({ apps: [], skills: [], errors: [], loading: true });
     void Promise.allSettled([
-      skillsOnly ? Promise.resolve([] as MentionTarget[]) : availableApps(device, threadId, revision > 0, () => stopped),
+      skillsOnly ? Promise.resolve([] as MentionTarget[]) : readAppCatalog(device, threadId, revision > 0, () => !stopped),
       skillsOnly && cwd ? readSkillCatalog(device, cwd, revision > 0) : Promise.resolve({ skills: [], errors: [] }),
     ]).then(results => {
       if (stopped) return;

@@ -53,6 +53,38 @@ it("invalidates installation detection only for the explicitly refreshed device"
   await settle();
   expect(rpc.mock.calls.filter(([, method]) => method === "relay/environment").at(-1)?.[2]).toEqual({ refresh: false });
 });
+it("stops reading the model catalog when an empty page repeats its cursor", async () => {
+  const read = rpc.getMockImplementation()!;
+  const pages = vi.fn().mockResolvedValueOnce({ data: [], nextCursor: "same" })
+    .mockResolvedValueOnce({ data: [], nextCursor: "same" })
+    .mockRejectedValue(new Error("重复游标仍被请求"));
+  rpc.mockImplementation((...args) => args[1] === "model/list" ? pages() : read(...args));
+  const onError = vi.fn();
+  const { result } = renderHook(() => useWorkbench("local", true, onError));
+  await settle();
+
+  expect(rpc.mock.calls.filter(([, method]) => method === "model/list")).toEqual([
+    ["local", "model/list", { limit: 100, cursor: null }],
+    ["local", "model/list", { limit: 100, cursor: "same" }],
+  ]);
+  expect(onError).toHaveBeenCalledWith("模型列表分页未能继续");
+  expect(result.current.models).toEqual([]);
+});
+it("bounds the number of catalog requests even when each empty page has a fresh cursor", async () => {
+  const read = rpc.getMockImplementation()!;
+  let pages = 0;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] !== "model/list") return read(...args);
+    if (++pages > 100) throw new Error("目录请求超出了页数上限");
+    return { data: [], nextCursor: String(pages) };
+  });
+  const onError = vi.fn();
+  renderHook(() => useWorkbench("local", true, onError));
+  await settle();
+
+  expect(pages).toBe(100);
+  expect(onError).toHaveBeenCalledWith("模型列表分页未能继续");
+});
 function catalogWithProject(name: string) {
   return {
     data: [{ id: name, name, rootPaths: ["/project"], native: true }],
