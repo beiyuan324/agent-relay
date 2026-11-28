@@ -6,15 +6,15 @@ import type { ComposerDraft } from "../src/mentions";
 
 vi.mock("../src/api", () => ({ call: vi.fn(async () => ({ data: [] })) }));
 afterEach(cleanup);
-function setup(mobile: boolean) {
-  vi.stubGlobal("matchMedia", vi.fn(() => ({ matches: mobile })));
+function setup(compact: boolean) {
   const onSend = vi.fn();
-  function Composer() {
+  const inputRef = createRef<HTMLTextAreaElement>();
+  function Composer({ compact }: { compact: boolean }) {
     const [draft, onChange] = useState<ComposerDraft>({ text: "中文消息", mentions: [] });
-    return <MentionComposer device="peer" threadId="thread" cwd="/fixture" deviceName="验收电脑" enabled draft={draft} onChange={onChange} inputRef={createRef<HTMLTextAreaElement>()} onSend={onSend} placeholder="发送消息" />;
+    return <MentionComposer compact={compact} device="peer" threadId="thread" cwd="/fixture" deviceName="验收电脑" enabled draft={draft} onChange={onChange} inputRef={inputRef} onSend={onSend} placeholder="发送消息" />;
   }
-  const view = render(<Composer />);
-  return { input: view.getByRole("combobox"), onSend };
+  const view = render(<Composer compact={compact} />);
+  return { input: inputRef.current!, onSend, changeLayout: (compact: boolean) => view.rerender(<Composer compact={compact} />) };
 }
 it("lets a phone keyboard insert a newline and reserves Ctrl+Enter for sending", () => {
   const { input, onSend } = setup(true);
@@ -31,6 +31,15 @@ it("preserves desktop Enter and Shift+Enter behavior", () => {
   expect(onSend).not.toHaveBeenCalled();
   fireEvent.keyDown(input, { key: "Enter" });
   expect(onSend).toHaveBeenCalledTimes(1);
+});
+it("uses the current layout for both textarea sizing and the send shortcut", () => {
+  const { input, onSend, changeLayout } = setup(false);
+  expect(input.rows).toBe(2);
+  changeLayout(true);
+  expect(input.rows).toBe(1);
+  expect(input.value).toBe("中文消息");
+  fireEvent.keyDown(input, { key: "Enter" });
+  expect(onSend).not.toHaveBeenCalled();
 });
 it("does not send while a Chinese input method is composing", () => {
   const { input, onSend } = setup(true);

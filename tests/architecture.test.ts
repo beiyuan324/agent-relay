@@ -2,6 +2,7 @@
 import { dirname, join, relative } from "node:path";
 import ts from "typescript";
 import { expect, it } from "vitest";
+import { COMPACT_LAYOUT_QUERY } from "../src/ui";
 
 const configPath = ts.findConfigFile(process.cwd(), ts.sys.fileExists)!;
 const root = dirname(configPath);
@@ -44,6 +45,12 @@ it("keeps the frontend module graph acyclic", () => {
     visited.add(file);
   }
   for (const file of dependencies.keys()) visit(file);
+});
+
+it("matches the compact navigation styles to the interaction breakpoint", () => {
+  const css = ts.sys.readFile(join(root, "src", "mobile.css"))!;
+  const block = css.split(/^@media\s+/m).find(block => block.includes(".is-mobile.view-list .workspace"));
+  expect(block?.split("{", 1)[0].trim()).toBe(COMPACT_LAYOUT_QUERY);
 });
 
 it("routes native workbench IPC through its adapter", () => {

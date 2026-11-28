@@ -9,6 +9,7 @@
 .setting-field>input[type="checkbox"] { width: 44px; min-height: 28px; accent-color: var(--blue); }
 .composer-option-trigger { min-width: 0; min-height: 44px; display: flex; align-items: center; gap: 6px; padding: 4px 7px; border-radius: 8px; color: var(--secondary); text-align: left; }
 .composer-option-trigger>span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+/* 紧凑布局与 ui.ts 的 COMPACT_LAYOUT_QUERY 同步，由架构测试校验。 */
 @media (max-width: 699px), (max-width: 999px) and (max-height: 499px) and (pointer: coarse) {
   :root { --titlebar-height: 0px; --content-gutter: 16px; --control-height: 44px; --font-body: 16px; --font-control: 15px; --toolbar-height: 56px; --scrollbar-size: 3px; }
   body { overscroll-behavior: none; }

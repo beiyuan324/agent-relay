@@ -48,7 +48,7 @@ flowchart LR
 | 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex；Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列自行向执行端确认是否可发。 |
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
 | 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |
-| 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好，原生系统负责窗口、IME、通知及更新安装。 |
+| 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好。根界面向 Composer 传入当前布局。原生系统负责窗口、输入法、通知及更新安装。 |
 | 运行时诊断 | Tauri 记录最近 100 条诊断，按来源保留设备归属 | `relay:event` 更新前台显示，原生快照用于重连和回前台。启动阶段及开发者日志由系统记录。 |
 | 更新状态 | 各平台 updater | `relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
 

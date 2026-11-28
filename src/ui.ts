@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 
+export const COMPACT_LAYOUT_QUERY = "(max-width: 699px), (max-width: 999px) and (max-height: 499px) and (pointer: coarse)";
+
 export function useMediaQuery(query: string) {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
   useEffect(() => {
