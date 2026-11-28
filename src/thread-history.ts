@@ -14,10 +14,11 @@ export async function readTurnPage(device: string, threadId: string, cursor: str
 }
 
 type ThreadHistory =
-  | { kind: "paged"; turns: Json[]; nextCursor: string | null }
+  | { kind: "paged"; turns: Json[]; nextCursor?: string | null }
   | { kind: "full"; thread: Json };
 
-export async function readThreadHistory(device: string, threadId: string, retainedIds: ReadonlySet<string>, current: () => boolean): Promise<ThreadHistory | null> {
+export async function readThreadHistory(device: string, threadId: string, retainedTurns: Json[], current: () => boolean): Promise<ThreadHistory | null> {
+  const retainedIds = new Set(retainedTurns.map(turn => turn.id));
   try {
     const pages: Json[][] = [];
     const seen = new Set<string>();
@@ -33,7 +34,14 @@ export async function readThreadHistory(device: string, threadId: string, retain
       cursor = page.nextCursor;
       if (!retainedIds.size || page.turns.some(turn => retainedIds.has(turn.id))) break;
     } while (cursor);
-    return { kind: "paged", turns: pages.reverse().flat(), nextCursor: cursor };
+    const turns = pages.reverse().flat();
+    if (cursor && retainedTurns.length) {
+      const refreshedIds = new Set(turns.map(turn => turn.id));
+      const overlap = retainedTurns.findIndex(turn => refreshedIds.has(turn.id));
+      // 游标仍指向缓存前缀之前的位置，继续沿用。
+      if (overlap > 0) return { kind: "paged", turns: [...retainedTurns.slice(0, overlap), ...turns] };
+    }
+    return { kind: "paged", turns, nextCursor: cursor };
   } catch (pageError) {
     if (!current()) return null;
     try {

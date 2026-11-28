@@ -209,7 +209,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const previous = readCache(key);
     const preserveHistory = !!options.preserveHistory && !!previous;
     const retainedTurns: Json[] = preserveHistory ? previous.turns || [] : [];
-    const retainedIds = new Set(retainedTurns.map(turn => turn.id));
     const epoch = ++openEpoch.current;
     const current = () => epoch === openEpoch.current && target === active.current.device && active.current.available;
     const startedAt = checkpoint();
@@ -253,7 +252,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         } catch { /* The history page or full read below can still succeed. */ }
       }
       if (!current()) return;
-      const history = await readThreadHistory(target, id, retainedIds, current).catch(error => {
+      const history = await readThreadHistory(target, id, retainedTurns, current).catch(error => {
         historyError = message(error);
         return null;
       });
@@ -266,18 +265,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       else if (latest && ["failed", "interrupted"].includes(latest.status)) pauseQueue(key, "上个回合未正常完成，队列已暂停");
       flushEvents();
       const touched = turnsSince(key, startedAt);
-      // Merge live snapshots; replaying deltas onto a fetched snapshot can duplicate text.
       if (history?.kind === "full") setOlderCursor(null);
-      let retainedPrefix: Json[] = [];
-      if (history?.kind === "paged") {
-        const refreshedIds = new Set(history.turns.map(turn => turn.id));
-        const overlap = retainedTurns.findIndex(turn => refreshedIds.has(turn.id));
-        retainedPrefix = overlap < 0 ? retainedTurns : retainedTurns.slice(0, overlap);
-        // 只有保留了缓存中的更早回合，上一条游标才继续对应已显示的历史边界。
-        if (overlap <= 0 || history.nextCursor === null) setOlderCursor(history.nextCursor);
-      }
+      else if (history?.nextCursor !== undefined) setOlderCursor(history.nextCursor);
+      // Merge live snapshots; replaying deltas onto a fetched snapshot can duplicate text.
       setCache(previous => {
-        const history = { ...previous[key], ...thread, turns: historyError ? previous[key]?.turns || thread.turns || [] : [...retainedPrefix, ...(thread.turns || [])] };
+        const history = { ...previous[key], ...thread, turns: historyError ? previous[key]?.turns || thread.turns || [] : thread.turns || [] };
         return { ...previous, [key]: { ...mergeLive(history, previous[key], touched), interrupted: false, relayArchived: archived } };
       });
       if (result && !archived) {

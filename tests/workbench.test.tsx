@@ -317,6 +317,36 @@ it.each([false, true])("keeps the cursor for the oldest displayed page when refr
   expect(result.current.olderCursor).toBe(retainsPrefix ? "old-cursor" : "fresh-cursor");
 });
 
+it.each(["overlap", "disjoint", "empty"])("replaces cached turns when a refresh reaches the end of history (%s)", async shape => {
+  let refreshing = false;
+  const removed = { id: "removed", status: "completed" };
+  const cached = { id: "cached", status: "completed" };
+  const recent = { id: "recent", status: "completed" };
+  const refetched: (string | undefined)[] = [];
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/resume") return { thread: { id: params.threadId } };
+    if (method === "thread/turns/list") {
+      if (!refreshing) return { data: [cached, removed], nextCursor: "old-cursor" };
+      refetched.push(params.cursor);
+      if (shape === "empty") return { data: [], nextCursor: null };
+      if (!params.cursor) return { data: [recent], nextCursor: "tail" };
+      return { data: shape === "overlap" ? [cached] : [], nextCursor: null };
+    }
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  expect(result.current.olderCursor).toBe("old-cursor");
+
+  refreshing = true;
+  act(() => { result.current.refresh(); });
+  await settle();
+  expect(refetched).toEqual(shape === "empty" ? [undefined] : [undefined, "tail"]);
+  expect(result.current.thread?.turns.map((turn: Json) => turn.id)).toEqual(shape === "overlap" ? ["cached", "recent"] : shape === "disjoint" ? ["recent"] : []);
+  expect(result.current.olderCursor).toBeNull();
+});
+
 it("delegates sending to native code and ignores an older queue revision", async () => {
   rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId } };
