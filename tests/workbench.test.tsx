@@ -253,6 +253,55 @@ it("delegates sending to native code and ignores an older queue revision", async
   expect(result.current.queue[0]?.status).toBe("failed");
   expect(result.current.queuePaused).toBe("提交结果未知");
 });
+it("uses the same session readiness for rendering and sending after a close", async () => {
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  expect(result.current.ready).toBe(true);
+
+  const draft = { text: "继续", mentions: [] };
+  await act(async () => {
+    result.current.event(event("thread/closed", { threadId: "thread" }));
+    expect(await result.current.send(draft, "", "")).toBe(false);
+  });
+  expect(result.current.ready).toBe(false);
+  expect(result.current.resumeError).toContain("会话已关闭");
+  expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toEqual([]);
+
+  await act(async () => { await result.current.open("thread"); });
+  expect(result.current.ready).toBe(true);
+  await act(async () => { expect(await result.current.send(draft, "", "")).toBe(true); });
+});
+it("does not let an in-flight resume reopen a closed session", async () => {
+  const resume = deferred();
+  const original = rpc.getMockImplementation()!;
+  rpc.mockImplementation((...args) => args[1] === "thread/resume" ? resume.promise : original(...args));
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  let opening!: Promise<void>;
+  act(() => { opening = result.current.open("thread"); });
+  expect(result.current.opening).toBe(true);
+
+  act(() => result.current.event(event("thread/closed", { threadId: "thread" })));
+  await act(async () => { resume.resolve({ thread: { id: "thread" } }); await opening; });
+
+  expect(result.current.ready).toBe(false);
+  expect(result.current.opening).toBe(false);
+  expect(result.current.resumeError).toContain("会话已关闭");
+});
+it("keeps a local draft usable when the Codex process exits", async () => {
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.create("/project", "", "local"); });
+  expect(result.current.thread?.relayDraft).toBe(true);
+
+  act(() => result.current.event(event("relay/codexExited")));
+  expect(result.current.ready).toBe(true);
+  await act(async () => {
+    expect(await result.current.send({ text: "新会话", mentions: [] }, "", "")).toBe(true);
+  });
+  expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
+});
 it("projects native queue pauses without sending a second pause for execution events", async () => {
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();
