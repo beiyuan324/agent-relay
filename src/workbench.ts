@@ -7,6 +7,7 @@ import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot 
 import { isThreadApproval } from "./approvals";
 import { useProjectCatalog } from "./project-catalog";
 import { useThreadList } from "./thread-list";
+import { readThreadHistory, readTurnPage } from "./thread-history";
 import { useConversationCache } from "./conversation-cache";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
@@ -240,13 +241,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       } catch (error) { result = undefined; if (!archived) resumeError = message(error); }
       if (!current()) return;
       let thread: Json = result?.thread || { ...summary, id };
-      let cursor: string | null = null;
       if (result?.relayHistoryPending === true) {
         // Local drafts and newly started sessions have no persisted history yet.
         thread = { ...newThreads.current[key], ...thread };
         newThreads.current[key] = { ...thread, relayHistoryPending: true };
         setCache(previous => ({ ...previous, [key]: { ...previous[key], ...thread, turns: previous[key]?.turns || [], interrupted: false } }));
         setPermissions({ approvalPolicy: result.approvalPolicy, sandbox: result.sandbox, model: result.model, reasoningEffort: result.reasoningEffort });
+        setOlderCursor(null);
         updateSessions(next => next.set(key, { ready: true }));
         return;
       }
@@ -260,33 +261,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         } catch { /* The history page or full read below can still succeed. */ }
       }
       if (!current()) return;
-      try {
-        const turns: Json[] = [];
-        const seenCursors = new Set<string>();
-        do {
-          if (cursor) {
-            if (seenCursors.has(cursor)) throw new Error("Codex 返回了重复的历史分页游标");
-            seenCursors.add(cursor);
-          }
-          const page: Json = await call(target, "thread/turns/list", { threadId: id, limit: 20, sortDirection: "desc", itemsView: "full", ...(cursor ? { cursor } : {}) });
-          if (!current()) return;
-          if (!Array.isArray(page.data)) throw new Error("Codex 返回了无效的回合列表");
-          turns.push(...page.data);
-          cursor = page.nextCursor || null;
-          if (!retainedIds.size || page.data.some((turn: Json) => retainedIds.has(turn.id))) break;
-        } while (cursor);
-        thread = { ...thread, turns: turns.reverse() };
-      } catch (pageError) {
-        if (!current()) return;
-        try {
-          const history = await call(target, "thread/read", { threadId: id, includeTurns: true });
-          if (!Array.isArray(history.thread?.turns)) throw new Error("Codex 未返回会话历史");
-          thread = history.thread;
-        } catch (error) {
-          historyError = `无法更新历史：${message(pageError)}；完整历史读取：${message(error)}。当前内容可能不完整。`;
-        }
-      }
+      const history = await readThreadHistory(target, id, retainedIds, current).catch(error => {
+        historyError = message(error);
+        return null;
+      });
       if (!current()) return;
+      if (history?.kind === "full") thread = history.thread;
+      else if (history?.kind === "paged") thread = { ...thread, turns: history.turns };
       const latest = (thread.turns || []).at(-1);
       if (thread.status?.type !== "active" && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress")) updateCommand(key);
       if (historyError) pauseQueue(key, "会话历史未同步完整，请重新读取后继续队列");
@@ -294,9 +275,15 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       flushEvents();
       const touched = turnsSince(key, startedAt);
       // Merge live snapshots; replaying deltas onto a fetched snapshot can duplicate text.
-      const refreshedIds = new Set((thread.turns || []).map((turn: Json) => turn.id));
-      const overlap = retainedTurns.findIndex(turn => refreshedIds.has(turn.id));
-      const retainedPrefix = preserveHistory && !historyError ? retainedTurns.slice(0, overlap < 0 ? retainedTurns.length : overlap) : [];
+      if (history?.kind === "full") setOlderCursor(null);
+      let retainedPrefix: Json[] = [];
+      if (history?.kind === "paged") {
+        const refreshedIds = new Set(history.turns.map(turn => turn.id));
+        const overlap = retainedTurns.findIndex(turn => refreshedIds.has(turn.id));
+        retainedPrefix = overlap < 0 ? retainedTurns : retainedTurns.slice(0, overlap);
+        // 只有保留了缓存中的更早回合，上一条游标才继续对应已显示的历史边界。
+        if (overlap <= 0 || history.nextCursor === null) setOlderCursor(history.nextCursor);
+      }
       setCache(previous => {
         const history = { ...previous[key], ...thread, turns: historyError ? previous[key]?.turns || thread.turns || [] : [...retainedPrefix, ...(thread.turns || [])] };
         return { ...previous, [key]: { ...mergeLive(history, previous[key], touched), interrupted: false, relayArchived: archived } };
@@ -314,7 +301,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         });
         setPermissions({ approvalPolicy: result.approvalPolicy, sandbox: result.sandbox, model: result.model, reasoningEffort: result.reasoningEffort });
       }
-      if (!preserveHistory || (!historyError && overlap < 0)) setOlderCursor(cursor);
       updateSessions(next => next.set(key, { ready: !!result && !archived, resumeError, historyError }));
     } catch (error) {
       if (current()) {
@@ -694,13 +680,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const current = () => epoch === openEpoch.current && generation === (processEpoch.current[target] || 0) && active.current.available && active.current.device === target && active.current.selected === id;
     setOpening(true);
     try {
-      const page = await call(target, "thread/turns/list", { threadId: id, cursor, limit: 20, sortDirection: "desc", itemsView: "full" });
+      const page = await readTurnPage(target, id, cursor);
       if (!current()) return;
-      if (!Array.isArray(page.data)) throw new Error("Codex 返回了无效的回合列表");
-      setOlderCursor(page.nextCursor || null);
+      setOlderCursor(page.nextCursor);
       setCache(previous => {
         const thread = previous[key]; if (!thread) return previous;
-        const old = [...(page.data || [])].reverse().filter((turn: Json) => !thread.turns.some((t: Json) => t.id === turn.id));
+        const known = new Set((thread.turns as Json[]).map(turn => turn.id));
+        const old = page.turns.filter(turn => !known.has(turn.id));
         return { ...previous, [key]: { ...thread, turns: [...old, ...thread.turns] } };
       });
     } catch (error) { if (current()) onErrorRef.current(message(error)); }

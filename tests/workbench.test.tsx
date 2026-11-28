@@ -234,6 +234,57 @@ it("rejects older-page responses after reopening the same session", async () => 
   expect(result.current.olderCursor).toBe("fresh-cursor");
   expect(onError).not.toHaveBeenCalled();
 });
+it("clears the old pagination cursor when refresh falls back to full history", async () => {
+  let refreshing = false;
+  const refetched: string[] = [];
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/resume") return { thread: { id: params.threadId } };
+    if (method === "thread/turns/list") {
+      if (!refreshing) return { data: [{ id: "cached", status: "completed" }], nextCursor: "old-cursor" };
+      if (params.cursor) { refetched.push(params.cursor); throw new Error("历史游标已失效"); }
+      return { data: [{ id: "new", status: "completed" }], nextCursor: "expired-cursor" };
+    }
+    if (method === "thread/read" && params.includeTurns) return { thread: { id: params.threadId, turns: [{ id: "cached", status: "completed" }, { id: "new", status: "completed" }] } };
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  expect(result.current.olderCursor).toBe("old-cursor");
+
+  refreshing = true;
+  act(() => { result.current.refresh(); });
+  await settle();
+  expect(refetched).toEqual(["expired-cursor"]);
+  expect(result.current.thread?.turns.map((turn: Json) => turn.id)).toEqual(["cached", "new"]);
+  expect(result.current.historyError).toBeFalsy();
+  expect(result.current.olderCursor).toBeNull();
+});
+
+it.each([false, true])("keeps the cursor for the oldest displayed page when refreshing (retained prefix: %s)", async retainsPrefix => {
+  let refreshing = false;
+  const oldest = { id: "older-cached", status: "completed" };
+  const cached = { id: "cached", status: "completed" };
+  const newest = { id: "new", status: "completed" };
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/resume") return { thread: { id: params.threadId } };
+    if (method === "thread/turns/list") {
+      if (!refreshing) return { data: retainsPrefix ? [cached, oldest] : [cached], nextCursor: "old-cursor" };
+      return { data: [newest, cached], nextCursor: "fresh-cursor" };
+    }
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+
+  refreshing = true;
+  act(() => { result.current.refresh(); });
+  await settle();
+  expect(result.current.thread?.turns).toMatchObject(retainsPrefix ? [oldest, cached, newest] : [cached, newest]);
+  expect(result.current.olderCursor).toBe(retainsPrefix ? "old-cursor" : "fresh-cursor");
+});
+
 it("delegates sending to native code and ignores an older queue revision", async () => {
   rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId } };
