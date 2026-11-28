@@ -55,6 +55,19 @@ it("keeps the newer settings and device list when responses complete out of orde
   expect(await older).toEqual(current);
 });
 
+it("keeps a removed device out when a preceding snapshot arrives late", async () => {
+  const { result } = renderHook(() => useNativeSnapshot(vi.fn(), vi.fn()));
+  await act(async () => {});
+  const resolve = pendingRead();
+  const reading = result.current.refresh();
+  act(() => publish({ type: "deviceRemoved", id: device.id }));
+  expect(result.current.snapshot?.devices).toEqual([]);
+  await act(async () => { resolve(initial); await reading; });
+  expect(result.current.snapshot?.devices).toEqual([]);
+  act(() => publish({ type: "device", device }));
+  expect(result.current.snapshot?.devices).toEqual([device]);
+});
+
 it("merges device changes during a read and keeps forwarding Codex events", async () => {
   const onCodexEvent = vi.fn();
   const { result, unmount } = renderHook(() => useNativeSnapshot(onCodexEvent, vi.fn()));

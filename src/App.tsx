@@ -559,6 +559,8 @@ export default function App() {
   });
 
   const composerSelectors = <div className="composer-selectors"><button type="button" className={`composer-mode ${workbench.mode === "plan" ? "is-plan" : ""}`} aria-pressed={workbench.mode === "plan"} disabled={!canCompose || (!planPreset && workbench.mode !== "plan")} title="Shift + Tab 切换计划模式" onClick={togglePlan}>{workbench.mode === "plan" ? "计划模式" : "默认模式"}</button>{workbench.serviceTier && workbench.serviceTier !== "default" && <span className="composer-tier">Fast</span>}<select aria-label="选择模型" title={selectedModel?.displayName || model || "主机默认模型"} value={model} disabled={!canCompose} onChange={event => { const chosen = workbench.models.find((m: Json) => (m.model || m.id) === event.target.value); setModel(event.target.value); setEffort(chosen?.defaultReasoningEffort || ""); }}><option value="">主机默认模型</option>{workbench.models.map((m: Json) => <option key={m.id || m.model} value={m.model || m.id}>{m.displayName || m.model || m.id}</option>)}</select>{!!efforts.length && <select aria-label="推理强度" value={effort} disabled={!canCompose} onChange={event => setEffort(event.target.value)}><option value="">默认强度</option>{efforts.map((e: Json) => <option key={e.reasoningEffort} value={e.reasoningEffort}>{EFFORT_LABELS[e.reasoningEffort] || e.reasoningEffort}</option>)}</select>}</div>;
+  const errorInList = mobile && mobilePage === "list";
+  const errorBanner = errorText && <div className="error-banner" role="alert" inert={inspectorDrawer}><AlertCircle size={15} /><span>{errorText}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><X size={14} /></button></div>;
   return <div className={`app-frame ${windowMaximized ? "is-maximized" : ""} ${android ? "is-android" : ""} ${mobile ? "is-mobile view-" + mobilePage : ""}`}>
     {!android && <WindowTitlebar onError={setError} onMaximizedChange={setWindowMaximized} />}
     <div className={`app-shell ${!sidebarExpanded ? "sidebar-collapsed" : ""}`}>
@@ -579,6 +581,7 @@ export default function App() {
     {sidebarOverlay && <div className="sidebar-backdrop" aria-hidden="true" onMouseDown={() => setSidebarOverlay(false)} />}
 
     <aside className="thread-sidebar" aria-label="会话列表" inert={modalOpen || sidebarOverlay || inspectorDrawer}>
+      {errorInList && errorBanner}
       <div className="thread-sidebar-top">
         {mobile ? <button className="mobile-device-picker" aria-expanded={sidebarOverlay} aria-controls="device-sidebar" onClick={() => setSidebarOverlay(true)}>
           <span className={`status-dot ${available ? "connected" : ""}`} aria-hidden="true" />
@@ -635,7 +638,7 @@ export default function App() {
         </div>
       </header>
       {!native && <div className="preview-banner" inert={inspectorDrawer}><Monitor size={14} />桌面预览</div>}
-      {errorText && <div className="error-banner" role="alert" inert={inspectorDrawer}><AlertCircle size={15} /><span>{errorText}</span><button className="icon-button" aria-label="关闭提示" onClick={() => setError("")}><X size={14} /></button></div>}
+      {!errorInList && errorBanner}
       {["available", "downloading", "ready", "installing"].includes(updates.status.phase) && <div className="update-banner" role="status" inert={modalOpen || inspectorDrawer}><RefreshCw size={15} className={updates.status.phase === "downloading" || updates.status.phase === "installing" ? "spin" : ""} /><span>{updates.status.phase === "downloading" ? `正在下载 Relay 更新 · ${updateProgress(updates.status)}` : updates.status.phase === "ready" ? `Relay ${updates.status.version} 已准备好安装` : updates.status.phase === "installing" ? "正在安装 Relay 更新…" : `Relay ${updates.status.version} 可更新`}</span><button className="secondary small" onClick={() => setDialog("settings")}>查看更新</button></div>}
       <div className="workspace-content">
         <div className="conversation-column" inert={inspectorDrawer}>
@@ -669,7 +672,7 @@ export default function App() {
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
     {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />两台电脑安装 Relay 和 Codex，并分别完成本机登录。</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
     {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => { void copyText(reference.href).then(() => setReferenceCopied(true)).catch(error => setError(message(error))); }}>{referenceCopied ? "已复制引用地址" : "复制引用地址"}</button>}><div className="settings-group"><div className="info-row"><span>类型</span><strong className="info-value">{referenceKind(reference.href) === "thread" ? "会话" : referenceLabels[referenceKind(reference.href) || ""] || "资源"}</strong></div><div className="info-row"><span>地址</span><span className="info-value mono">{reference.href}</span></div></div></Modal>}
-    {details && <DeviceDialog key={details.id} device={details} close={() => setDetailId(null)} changed={async () => { await refresh(); }} />}
+    {details && <DeviceDialog key={details.id} device={details} close={() => setDetailId(null)} changed={async () => { await refresh(); }} reportRemovalError={error => { setDetailId(null); setSidebarOverlay(false); setError(error); }} />}
     </div>
   </div>;
 }

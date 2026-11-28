@@ -15,5 +15,6 @@ export interface Snapshot {
 }
 export type RelayEvent =
   | { type: "device"; device: Device }
+  | { type: "deviceRemoved"; id: string }
   | { type: "codex"; device: string; message: Json }
   | { type: "diagnostic"; device?: string; message: string };

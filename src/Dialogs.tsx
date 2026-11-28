@@ -51,12 +51,15 @@ export function PairDialog({ snapshot, close, changed, initialUri = "" }: { snap
   </Modal>;
 }
 
-export function DeviceDialog({ device, close, changed }: { device: Device; close: () => void; changed: () => Promise<void> }) {
+export function DeviceDialog({ device, close, changed, reportRemovalError }: { device: Device; close: () => void; changed: () => Promise<void>; reportRemovalError: (error: string) => void }) {
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [remove, setRemove] = useState(false);
   const action = async (name: string) => {
     setBusy(true); setError("");
     try { await command(name, { id: device.id }); await changed(); if (name === "remove_device") close(); }
-    catch (error) { setError(message(error)); }
+    catch (error) {
+      if (name === "remove_device") reportRemovalError(message(error));
+      else setError(message(error));
+    }
     finally { setBusy(false); }
   };
   return <Modal title={device.peer?.name || "等待设备加入"} close={close} footer={<>{!remove && !device.approved && device.peer && <button className="primary full" disabled={busy} onClick={() => void action("approve_device")}>信任并确认配对</button>}{remove ? <div className="remove-prompt"><p>取消后立即断开连接，并删除系统中保存的配对密钥。</p><button className="secondary small" disabled={busy} onClick={() => setRemove(false)}>保留配对</button><button className="danger small" disabled={busy} onClick={() => void action("remove_device")}>确认取消配对</button></div> : <div className="dialog-footer"><button className="secondary" disabled={busy || device.state === "credentialMissing"} onClick={() => void action("reconnect_device")}>重新连接</button><button className="danger-text" disabled={busy} onClick={() => setRemove(true)}>取消配对</button></div>}</>}>

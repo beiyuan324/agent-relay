@@ -44,7 +44,7 @@ flowchart LR
 | 状态 | 权威来源 | 界面或持久化投影 |
 | --- | --- | --- |
 | 身份、配对记录、本机设置与共享开关 | `Host` 和 `model::Settings` | Tauri 保存 `settings.json`，同时发布设备快照和诊断。配对密钥通过平台凭据管理器保存。 |
-| 连接、对端身份、对端共享 | `Host` 的 peer／connection | 从加密连接及审批事件派生 `DeviceView`。Worker 的注册状态仅用于路由。 |
+| 连接、对端身份、对端共享 | `Host` 的 peer／connection | 从加密连接及审批事件派生 `DeviceView`。`Host` 发布设备移除和连接替换，原生队列与界面消费同一条事件流。Worker 的注册状态用于路由。 |
 | 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex；Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列自行向执行端确认是否可发。 |
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
 | 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |

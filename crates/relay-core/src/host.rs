@@ -116,18 +116,43 @@ impl Host {
         });
         Ok(())
     }
-    pub async fn add(self:&Arc<Self>, config:PairConfig, code:String) -> Result<()> {
-        ensure!(!self.peers.read().await.contains_key(&config.id),"此设备邀请已经添加");
-        let peer=Arc::new(Peer{view:RwLock::new(DeviceView::from(&config)),config:RwLock::new(config.clone()),code:Zeroizing::new(code),cancel:self.cancel.child_token(),session_lock:Mutex::new(()),connection:RwLock::new(None)});
-        self.peers.write().await.insert(config.id.clone(),peer.clone());
-        if peer.code.is_empty() {
-            self.update(&peer,"credentialMissing",Some("系统凭据不可用，请取消配对后重新添加设备".into())).await;
-        } else if config.role==Role::Initiator {
-            let host=self.clone();tokio::spawn(async move {host.client_loop(peer).await;});
-        } else if config.mode==ConnectionMode::Relay {
-            let host=self.clone();tokio::spawn(async move {host.agent_loop(peer).await;});
-        } else {self.update(&peer, "waiting",None).await;}
+    pub async fn add(self: &Arc<Self>, config: PairConfig, code: String) -> Result<()> {
+        let code = Zeroizing::new(code);
+        let mut peers = self.peers.write().await;
+        ensure!(!peers.contains_key(&config.id), "此设备邀请已经添加");
+        self.install_peer(&mut peers, config, code);
         Ok(())
+    }
+    fn install_peer(self: &Arc<Self>, peers: &mut HashMap<String, Arc<Peer>>, config: PairConfig, code: Zeroizing<String>) {
+        let initiator = config.role == Role::Initiator;
+        let relayed = config.mode == ConnectionMode::Relay;
+        let has_credentials = !code.is_empty();
+        let mut view = DeviceView::from(&config);
+        if !has_credentials {
+            view.state = "credentialMissing".into();
+            view.error = Some("系统凭据不可用，请取消配对后重新添加设备".into());
+        } else if !initiator && !relayed {
+            view.state = "waiting".into();
+        }
+        let peer = Arc::new(Peer {
+            view: RwLock::new(view.clone()),
+            config: RwLock::new(config),
+            code,
+            cancel: self.cancel.child_token(),
+            session_lock: Mutex::new(()),
+            connection: RwLock::new(None),
+        });
+        if let Some(previous) = peers.insert(view.id.clone(), peer.clone()) {
+            previous.cancel.cancel();
+        }
+        self.publish_device(&view, true);
+        if has_credentials {
+            if initiator {
+                tokio::spawn(self.clone().client_loop(peer));
+            } else if relayed {
+                tokio::spawn(self.clone().agent_loop(peer));
+            }
+        }
     }
     async fn client_loop(self:Arc<Self>,peer:Arc<Peer>) {
         let mut backoff=1;
@@ -193,20 +218,31 @@ impl Host {
             backoff=(backoff*2).min(30);
         }
     }
-    async fn update(&self,peer:&Peer,state:&str,error:Option<String>) {
-        let mut view=peer.view.write().await;
-        let changed=view.state!=state || view.error!=error;
-        view.state=state.into();view.error=error;
-        let diagnostic=if changed{view.error.as_ref().map(|error|(view.id.clone(),format!("配对 {}：{error}",view.id)))}else{None};
-        self.publish_event(AppEvent::Device { device: view.clone() });
-        drop(view);
-        if let Some((device, message)) = diagnostic {
-            self.publish_event(AppEvent::Diagnostic { message, device: Some(device) });
+    // 发布外部可见的状态或事件前持有设备表读锁，与移除及替换保持同一顺序。
+    fn is_current_peer(peers: &HashMap<String, Arc<Peer>>, id: &str, peer: &Arc<Peer>) -> bool {
+        peers.get(id).is_some_and(|current| Arc::ptr_eq(current, peer))
+    }
+    async fn update(&self, peer: &Arc<Peer>, state: &str, error: Option<String>) {
+        let peers = self.peers.read().await;
+        let mut view = peer.view.write().await;
+        if !Self::is_current_peer(&peers, &view.id, peer) { return; }
+        let changed = view.state != state || view.error != error;
+        view.state = state.into();
+        view.error = error;
+        self.publish_device(&view, changed);
+    }
+    async fn publish(&self, peer: &Arc<Peer>) {
+        let peers = self.peers.read().await;
+        let view = peer.view.read().await;
+        if Self::is_current_peer(&peers, &view.id, peer) {
+            self.publish_device(&view, false);
         }
     }
-    async fn publish(&self, peer: &Peer) {
-        let view = peer.view.read().await;
+    fn publish_device(&self, view: &DeviceView, report_error: bool) {
         self.publish_event(AppEvent::Device { device: view.clone() });
+        if let Some(error) = view.error.as_ref().filter(|_| report_error) {
+            self.publish_event(AppEvent::Diagnostic { message: format!("配对 {}：{error}", view.id), device: Some(view.id.clone()) });
+        }
     }
     async fn session(self:Arc<Self>,peer:Arc<Peer>,mut transport:Transport,initiator:bool) {
         let Ok(_guard)=peer.session_lock.try_lock() else{return};
@@ -333,6 +369,8 @@ impl Host {
                                 });
                             }
                             Control::Event{message}=>{
+                                let peers = self.peers.read().await;
+                                if !Self::is_current_peer(&peers, &id, &peer) { break; }
                                 ensure!(connection.ready.load(Ordering::Acquire) && peer.view.read().await.peer_sharing,"设备未共享");
                                 ensure!(message.is_object(), "设备事件格式无效");
                                 self.codex_event(id.clone(),message);
@@ -388,16 +426,23 @@ impl Host {
         self.publish_event(AppEvent::Persist);
         Ok(())
     }
-    pub async fn remove(&self,id:&str)->Result<()> {
-        if let Some(peer)=self.peers.write().await.remove(id){peer.cancel.cancel();if let Some(connection)=peer.connection.read().await.as_ref(){connection.cancel.cancel();}}
+    pub async fn remove(&self, id: &str) -> Result<()> {
+        let mut peers = self.peers.write().await;
+        if let Some(peer) = peers.remove(id) {
+            peer.cancel.cancel();
+            self.publish_event(AppEvent::DeviceRemoved { id: id.into() });
+        }
         self.publish_event(AppEvent::Persist);
         Ok(())
     }
-    pub async fn reconnect(self:&Arc<Self>,id:&str)->Result<()> {
-        let peer=self.peers.read().await.get(id).cloned().ok_or_else(||anyhow!("设备不存在"))?;
-        ensure!(!peer.code.is_empty(),"系统凭据不可用，请重新配对");
-        let config=peer.config.read().await.clone();let code=peer.code.to_string();
-        self.remove(id).await?;self.add(config,code).await
+    pub async fn reconnect(self: &Arc<Self>, id: &str) -> Result<()> {
+        let mut peers = self.peers.write().await;
+        let peer = peers.get(id).ok_or_else(|| anyhow!("设备不存在"))?;
+        ensure!(!peer.code.is_empty(), "系统凭据不可用，请重新配对");
+        let config = peer.config.read().await.clone();
+        let code = peer.code.clone();
+        self.install_peer(&mut peers, config, code);
+        Ok(())
     }
     pub async fn snapshot(&self)->Settings {
         let mut settings=self.settings.read().await.clone();
@@ -548,6 +593,42 @@ mod tests {
         assert_eq!(host.views().await[0].state, "credentialMissing");
         host.remove(&id).await.unwrap();
         assert!(!host.has_paired_devices().await);
+    }
+
+    #[tokio::test]
+    async fn concurrent_adds_accept_the_pair_once() {
+        let host = Host::new(Settings::default());
+        let (config, _, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+        let guard = host.peers.write().await;
+        let mut first = Box::pin(host.add(config.clone(), String::new()));
+        let mut second = Box::pin(host.add(config, String::new()));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(guard);
+
+        let (first, second) = tokio::join!(first, second);
+        assert_ne!(first.is_ok(), second.is_ok());
+        assert_eq!(host.views().await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn reconnect_keeps_the_pair_and_ignores_updates_from_the_retired_peer() {
+        let host = Host::new(Settings::default());
+        let (config, code, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+        let id = config.id.clone();
+        host.add(config, code).await.unwrap();
+        let previous = host.peers.read().await[&id].clone();
+        let mut events = host.subscribe();
+
+        host.reconnect(&id).await.unwrap();
+        assert!(previous.cancel.is_cancelled());
+        let view = host.views().await;
+        assert_eq!(view.len(), 1);
+        assert_eq!(view[0].id, id);
+        assert_eq!(view[0].state, "waiting");
+        assert!(matches!(events.try_recv(), Ok(AppEvent::Device { device }) if device.id == id && device.state == "waiting"));
+        host.update(&previous, "offline", Some("旧连接已经结束".into())).await;
+        assert!(matches!(events.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
     }
 
     #[tokio::test]

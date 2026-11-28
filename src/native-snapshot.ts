@@ -13,7 +13,7 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
   const position = useRef(0);
   const current = useRef<Snapshot | null>(null);
   const lastRead = useRef(0);
-  const deviceEvents = useRef(new Map<string, { position: number; device: Device }>());
+  const deviceEvents = useRef(new Map<string, { position: number; device: Device | null }>());
 
   const publish = useCallback((next: Snapshot) => {
     current.current = next;
@@ -29,8 +29,9 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
 
     const devices = new Map(response.devices.map(device => [device.id, device]));
     for (const [id, update] of deviceEvents.current) {
-      if (update.position > started) devices.set(id, update.device);
-      else deviceEvents.current.delete(id);
+      if (update.position <= started) deviceEvents.current.delete(id);
+      else if (update.device) devices.set(id, update.device);
+      else devices.delete(id);
     }
     const next = { ...response, devices: [...devices.values()] };
     lastRead.current = started;
@@ -45,11 +46,16 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
     void (async () => {
       dispose = await subscribeEvent<RelayEvent>("relay:event", event => {
         if (stopped) return;
-        if (event.type === "device") {
-          const { device } = event;
-          deviceEvents.current.set(device.id, { position: ++position.current, device });
+        if (event.type === "device" || event.type === "deviceRemoved") {
+          const id = event.type === "device" ? event.device.id : event.id;
+          const device = event.type === "device" ? event.device : null;
+          deviceEvents.current.set(id, { position: ++position.current, device });
           const previous = current.current;
-          if (previous) publish({ ...previous, devices: [...previous.devices.filter(row => row.id !== device.id), device] });
+          if (previous) {
+            const devices = previous.devices.filter(row => row.id !== id);
+            if (device) devices.push(device);
+            publish({ ...previous, devices });
+          }
         } else if (event.type === "diagnostic") {
           const { device, message: text } = event;
           callbacks.current.onError(device === undefined ? text : { device, message: text });

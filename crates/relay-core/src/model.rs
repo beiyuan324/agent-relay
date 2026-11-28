@@ -66,6 +66,7 @@ impl From<&PairConfig> for DeviceView {
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum AppEvent {
     Device { device: DeviceView },
+    DeviceRemoved { id: String },
     Codex { device: String, message: Value },
     Diagnostic { message: String, #[serde(default, skip_serializing_if = "Option::is_none")] device: Option<String> },
     Persist,

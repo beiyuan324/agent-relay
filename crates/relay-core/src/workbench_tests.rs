@@ -126,6 +126,28 @@ async fn event_sync_waits_for_a_published_device_event() {
 }
 
 #[tokio::test]
+async fn removing_a_pair_pauses_only_the_removed_devices_queue() {
+    let host = Host::new(Settings::default());
+    let (config, code, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+    let id = config.id.clone();
+    host.add(config, code).await.unwrap();
+    let bench = Workbench::new(host.clone(), None).unwrap();
+    let queue_key = key(&id, "thread");
+    bench.enqueue(id.clone(), json!({"id":"thread"}), item("removed-peer"), None).await.unwrap();
+    bench.enqueue("other".into(), json!({"id":"thread"}), item("other-peer"), None).await.unwrap();
+    let (events, position) = host.subscribe_from_current_position();
+    let mut consume = Box::pin(bench.consume_events(events, position));
+
+    host.remove(&id).await.unwrap();
+    assert!(futures_util::poll!(&mut consume).is_pending());
+    bench.synchronize_events().await;
+    let snapshot = bench.snapshot().await;
+    assert!(snapshot.queues[&queue_key].paused.is_some());
+    assert_eq!(snapshot.queues[&queue_key].items.len(), 1);
+    assert!(snapshot.queues[&key("other", "thread")].paused.is_none());
+}
+
+#[tokio::test]
 async fn native_queue_publishes_pauses_for_execution_events() {
     let cases = [
         ("relay/codexExited", json!({}), "Codex 已退出，重新接续会话后可继续队列"),

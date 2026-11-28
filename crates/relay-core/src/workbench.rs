@@ -273,21 +273,32 @@ impl Workbench {
                 && (queue.device == "local" || views.iter().any(|view| view.id == queue.device && view.state == "connected" && view.peer_sharing))
         }).map(|(_, queue)| queue.clone())
     }
+    fn invalidate_device(state: &mut State, device: &str) -> bool {
+        let mut changed = false;
+        for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device) {
+            queue.paused = Some("连接已中断或共享已暂停，请同步会话后继续".into());
+            changed = true;
+        }
+        for (queue_key, session) in &mut state.sessions {
+            if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) {
+                session.synced = false;
+                session.running = false;
+                session.blocked = false;
+                session.epoch += 1;
+            }
+        }
+        changed
+    }
     async fn observe(&self, event: AppEvent) -> Result<()> {
         let mut state = self.state.lock().await;
         let mut changed = false;
         match event {
             AppEvent::Device { device } => {
                 if device.state != "connected" || !device.peer_sharing {
-                    for queue in state.snapshot.queues.values_mut().filter(|queue| queue.device == device.id) {
-                        queue.paused = Some("连接已中断或共享已暂停，请同步会话后继续".into());
-                        changed = true;
-                    }
-                    for (queue_key, session) in &mut state.sessions {
-                        if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device.id) { session.synced = false; session.running = false; session.blocked = false; session.epoch += 1; }
-                    }
+                    changed = Self::invalidate_device(&mut state, &device.id);
                 }
             },
+            AppEvent::DeviceRemoved { id } => changed = Self::invalidate_device(&mut state, &id),
             AppEvent::Codex { device, message } => {
                 let method = message["method"].as_str().unwrap_or("");
                 if let Some(id)=message.get("id") {
