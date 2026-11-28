@@ -142,9 +142,20 @@ mod tests {
             assert_eq!(frame(&mut worker).await, fixture["agentBinary"]);
             drop(tunnel);
             assert_eq!(frame(&mut worker).await, fixture["close"]);
-            worker.send(Message::Close(Some(CloseFrame {
+            worker.close(Some(CloseFrame {
                 code: CloseCode::Library(4000), reason: "agent replaced".into(),
-            }))).await.unwrap();
+            })).await.unwrap();
+            // 完成关闭握手，避免仍有未读心跳时直接丢弃 TCP 连接。
+            loop {
+                match worker.next().await {
+                    Some(Ok(Message::Close(Some(frame)))) => {
+                        assert_eq!(frame.code, CloseCode::Library(4000));
+                        break;
+                    }
+                    Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    other => panic!("预期收到中继关闭确认，实际为 {other:?}"),
+                }
+            }
         };
         let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(agent, worker) }).await.unwrap();
         assert_eq!(result.unwrap_err().to_string(), "replaced");
