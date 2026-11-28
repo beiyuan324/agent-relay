@@ -15,6 +15,7 @@ import { MessageQueue } from "./MessageQueue";
 import { ContextUsage } from "./ContextUsage";
 import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./mentions";
 import { useComposerModel } from "./composer-model";
+import { readSkillCatalog } from "./skill-catalog";
 import { SLASH_COMMANDS, expandPrompt, parseSlash, type CollaborationMode, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
@@ -246,7 +247,9 @@ export default function App() {
   const draftState = drafts[key] || EMPTY_DRAFT;
   const draft = draftState.text;
   const signedOut = workbench.environment?.account?.requiresOpenaiAuth && !workbench.environment?.account?.account;
-  const activeDraftKey = useRef(key); activeDraftKey.current = key;
+  const cwd = workbench.thread?.cwd || "";
+  const draftContext = useMemo(() => ({ key, draft: draftState, cwd }), [key, draftState, cwd]);
+  const activeDraft = useRef(draftContext); activeDraft.current = draftContext;
   const canCompose = editingQueue === null && available && workbench.ready && !workbench.commandBusy && !workbench.opening && !workbench.thread?.relayArchived && !workbench.isArchiveBusy(workbench.selected || "") && workbench.environment?.installed !== false && !signedOut;
   useEffect(() => {
     if (!available) return;
@@ -386,13 +389,20 @@ export default function App() {
       if (command) await executeSlash(command);
       else {
         try {
-          const catalog = await call(deviceId, "skills/list", { cwds: workbench.thread?.cwd ? [workbench.thread.cwd] : undefined });
-          const skill = (catalog.data || []).flatMap((entry: Json) => entry.skills || []).find((skill: Json) => skill.enabled !== false && typeof skill.name === "string" && skill.name.toLowerCase() === slash.id);
-          if (!skill) throw new Error("未知命令 /" + slash.id + "，输入 / 查看可用命令。");
-          const next = insertMention(draftState, 0, draft.indexOf("/") + slash.id.length + 1, { kind: "skill", name: skill.name, label: skill.interface?.displayName || skill.name, path: skill.path, detail: skill.description || "" });
+          const { skills, errors } = await readSkillCatalog(deviceId, cwd);
+          if (activeDraft.current !== draftContext) return;
+          const skill = skills.find(skill => skill.name.toLowerCase() === slash.id);
+          if (!skill) throw new Error(errors.length ? errors.join("；") : `未知命令 /${slash.id}，输入 / 查看可用命令。`);
+          const next = insertMention(draftState, 0, draft.indexOf("/") + slash.id.length + 1, skill);
           consumeDraft(draftState, key, next.draft);
-          window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(next.caret, next.caret); });
-        } catch (error) { setError(message(error)); }
+          window.requestAnimationFrame(() => {
+            if (activeDraft.current.key !== key || activeDraft.current.cwd !== cwd || activeDraft.current.draft !== next.draft) return;
+            composer.current?.focus();
+            composer.current?.setSelectionRange(next.caret, next.caret);
+          });
+        } catch (error) {
+          if (activeDraft.current === draftContext) setError(message(error));
+        }
       }
       return;
     }
@@ -436,11 +446,11 @@ export default function App() {
       if (!item) return;
       if (android) savedDrafts.current.set(key, item.draft);
       setDrafts(previous => ({ ...previous, [key]: item.draft }));
-      if (activeDraftKey.current !== key) return;
+      if (activeDraft.current.key !== key) return;
       restoreModel(item);
       workbench.setMode(item.collaborationMode ?? null);
       if (item.serviceTier || workbench.serviceTier) workbench.setServiceTier(item.serviceTier || "default");
-      window.requestAnimationFrame(() => { if (activeDraftKey.current === key) { composer.current?.focus(); composer.current?.setSelectionRange(item.draft.text.length, item.draft.text.length); } });
+      window.requestAnimationFrame(() => { if (activeDraft.current.key === key) { composer.current?.focus(); composer.current?.setSelectionRange(item.draft.text.length, item.draft.text.length); } });
     } finally {
       editingQueueRef.current = null;
       setEditingQueue(null);
@@ -643,7 +653,7 @@ export default function App() {
             <Transcript thread={workbench.thread} running={available && workbench.ready && !!workbench.activeTurn} older={() => void workbench.older()} hasOlder={!!workbench.olderCursor} loading={workbench.opening} offline={!available} onReference={openReference} onImplementPlan={canCompose && planPreset ? onImplementPlan : undefined} />
             {workbench.ready && !workbench.opening && !!approvalForThread.length && mobile && <button className="mobile-approval-prompt" onClick={() => setApprovalSheet(true)}><ShieldCheck size={19} /><span>{approvalForThread.length} 项待处理审批</span><ChevronRight size={18} /></button>}
             {workbench.ready && !workbench.opening && !!approvalForThread.length && !mobile && <div className="approvals-container">{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</div>}
-            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={workbench.thread.cwd || ""} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
+            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={cwd} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
               <div className="welcome-actions">
                 <button className="primary" disabled={!available || workbench.environment?.installed === false || signedOut} onClick={() => beginNewThread()}><Plus size={16} />新建会话</button>
               </div>

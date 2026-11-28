@@ -7,6 +7,7 @@ import { folderName, message } from "./presentation";
 import { editDraft, fileTarget, insertMention, matchesMention, mentionTrigger, removeMention, validMentions, type ComposerDraft, type MentionKind, type MentionTarget } from "./mentions";
 
 import { matchesCommand, slashTrigger, type SlashCommand } from "./slash-commands";
+import { readSkillCatalog } from "./skill-catalog";
 
 const labels: Record<MentionKind, string> = { file: "文件", directory: "目录", skill: "技能", app: "应用" };
 const tabs = [{ id: "all", label: "全部" }, { id: "files", label: "文件" }, { id: "apps", label: "应用" }] as const;
@@ -32,21 +33,6 @@ async function availableApps(device: string, threadId: string, refresh: boolean,
     if (cursor) seen.add(cursor);
   } while (cursor && apps.length < 1000 && !stopped());
   return apps;
-}
-async function availableSkills(device: string, cwd: string, refresh: boolean): Promise<{ skills: MentionTarget[]; errors: string[] }> {
-  if (!cwd) return { skills: [], errors: [] };
-  const result = await call(device, "skills/list", { cwds: [cwd], forceReload: refresh });
-  if (!Array.isArray(result.data)) throw new Error("Codex 返回了无效的技能列表");
-  const skills: MentionTarget[] = [], errors: string[] = [];
-  for (const entry of result.data) {
-    for (const skill of entry.skills || []) {
-      if (skill.enabled === false || typeof skill.name !== "string" || typeof skill.path !== "string") continue;
-      skills.push({ kind: "skill", name: skill.name, label: skill.interface?.displayName || skill.name, path: skill.path,
-        detail: skill.interface?.shortDescription || skill.shortDescription || skill.description || skill.path });
-    }
-    for (const error of entry.errors || []) if (error.message) errors.push("技能：" + error.message);
-  }
-  return { skills, errors };
 }
 
 export function MentionComposer({ compact, device, threadId, cwd, deviceName, enabled, readOnly, draft, onChange, inputRef, onSend, placeholder, commands = [], commandError, onCommand, onTogglePlan }: {
@@ -116,7 +102,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
     setCatalog({ apps: [], skills: [], errors: [], loading: true });
     void Promise.allSettled([
       skillsOnly ? Promise.resolve([] as MentionTarget[]) : availableApps(device, threadId, revision > 0, () => stopped),
-      skillsOnly ? availableSkills(device, cwd, revision > 0) : Promise.resolve({ skills: [] as MentionTarget[], errors: [] as string[] }),
+      skillsOnly && cwd ? readSkillCatalog(device, cwd, revision > 0) : Promise.resolve({ skills: [], errors: [] }),
     ]).then(results => {
       if (stopped) return;
       const [apps, skills] = results;

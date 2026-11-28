@@ -18,7 +18,13 @@ const snapshot: Snapshot = {
   capabilities: { localExecution: true, hostSharing: true, backgroundConnection: false },
 };
 const workbench: NativeWorkbenchSnapshot = { revision: 0, queues: {}, created: {}, drafts: {}, draftThreads: {} };
-const threads = [{ id: "first", name: "甲会话" }, { id: "second", name: "乙会话" }];
+const threads = [{ id: "first", name: "甲会话", cwd: "/first" }, { id: "second", name: "乙会话" }];
+const skillPath = "/first/skills/tune-project/SKILL.md";
+const skillCatalog = { data: [{ skills: [
+  { name: "tune-project", enabled: false, path: "/disabled/SKILL.md" },
+  { name: "tune-project" },
+  { name: "tune-project", path: skillPath, description: "完整说明", interface: { displayName: "整理项目", shortDescription: "整理项目文件" } },
+], errors: [{ message: "另一个技能读取失败" }] }] };
 const models = [
   { id: "alpha", isDefault: true, defaultReasoningEffort: "medium", supportedReasoningEfforts: [{ reasoningEffort: "medium" }, { reasoningEffort: "high" }], serviceTiers: [{ id: "fast" }] },
   { id: "beta", defaultReasoningEffort: "low", supportedReasoningEfforts: [{ reasoningEffort: "low" }, { reasoningEffort: "medium" }] },
@@ -153,6 +159,46 @@ it("resolves the host default to a concrete model only when the mode requires it
 
   expect(modelSelect().value).toBe("");
   expect(await enqueueDraft("先制定计划")).toMatchObject({ model: "alpha", effort: "", collaborationMode: "plan" });
+});
+
+it("uses the same usable skill and description from the menu and slash command", async () => {
+  const read = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => args[1] === "skills/list" ? skillCatalog : read(...args));
+  await openFirstThread();
+  await act(async () => { fireEvent.change(composer(), { target: { value: "/tune-project" } }); });
+  const option = screen.getByRole("option", { name: /\/tune-project/ });
+  expect(option.getAttribute("title")).toBe("整理项目文件");
+  expect(screen.getByText("技能：另一个技能读取失败")).toBeTruthy();
+  fireEvent.click(option);
+  expect(composer().value).toBe("$tune-project ");
+
+  expect(await enqueueDraft("/tune-project 附加说明")).toBeUndefined();
+  expect(composer().value).toBe("$tune-project 附加说明");
+  const item = await enqueueDraft(composer().value);
+  expect(item.draft.mentions).toMatchObject([{ kind: "skill", label: "整理项目", path: skillPath, detail: "整理项目文件" }]);
+  expect(item.input).toContainEqual({ type: "skill", name: "tune-project", path: skillPath });
+});
+
+it("discards an unfinished skill lookup when the composer changes", async () => {
+  let finish!: (result: typeof skillCatalog) => void;
+  const pending = new Promise<typeof skillCatalog>(resolve => { finish = resolve; });
+  const read = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => args[1] === "skills/list" ? pending : read(...args));
+  await openFirstThread();
+  const command = "/tune-project 保留原命令";
+  await enqueueDraft(command);
+  expect(rpc.mock.calls).toContainEqual(["local", "skills/list", { cwds: ["/first"] }]);
+
+  const other = screen.getByRole("button", { name: "乙会话" });
+  await act(async () => { fireEvent.click(other); });
+  fireEvent.change(composer(), { target: { value: "乙会话草稿" } });
+  other.focus();
+  await act(async () => { finish(skillCatalog); await vi.advanceTimersByTimeAsync(20); });
+  expect(composer().value).toBe("乙会话草稿");
+  expect(document.activeElement).toBe(other);
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "甲会话" })); });
+  expect(composer().value).toBe(command);
 });
 
 it("keeps the submitted plan mode with its source thread after navigation", async () => {
