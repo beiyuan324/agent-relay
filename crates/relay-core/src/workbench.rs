@@ -124,15 +124,17 @@ impl Workbench {
         tokio::spawn(async move {
             loop {
                 this.wake.notified().await;
-                while let Some(queue) = this.next().await {
-                    if let Err(error) = this.dispatch(queue.clone()).await {
+                while let Some(mut queue) = this.next().await {
+                    if let Err(error) = this.dispatch(&mut queue).await {
                         let mut state = this.state.lock().await;
-                        if let Some(current) = state.snapshot.queues.values_mut().find(|current| current.items.iter().any(|item| item.id == queue.items[0].id)) {
-                            if let Some(item) = current.items.first_mut() {
-                                if item.status == "sending" { item.status = "failed".into(); item.error = Some(error.to_string()); }
-                            }
-                            current.paused = Some(error.to_string());
+                        let Some(current) = state.snapshot.queues.get_mut(&key(&queue.device, &queue.thread_id)) else { continue; };
+                        let Some(item) = current.items.first_mut().filter(|item| item.id == queue.items[0].id) else { continue; };
+                        let detail = error.to_string();
+                        if item.status == "sending" {
+                            item.status = "failed".into();
+                            item.error = Some(detail.clone());
                         }
+                        current.paused = Some(detail);
                         if let Err(save_error) = this.publish(&mut state) { this.report(save_error); }
                     }
                 }
@@ -378,7 +380,7 @@ impl Workbench {
         self.wake.notify_one();
         Ok(())
     }
-    async fn dispatch(&self, mut queue: Queue) -> Result<()> {
+    async fn dispatch(&self, queue: &mut Queue) -> Result<()> {
         let mut queue_key = key(&queue.device, &queue.thread_id);
         let (epoch, sequence, synced) = {
             let mut state = self.state.lock().await;
@@ -450,7 +452,7 @@ impl Workbench {
             // 草稿沿用 relayDraftId，与输入框在首次创建会话后的稳定标识一致。
             let session = state.sessions.remove(&old_key).unwrap_or_default();
             state.sessions.insert(queue_key.clone(), session);
-            queue = migrated.clone();
+            *queue = migrated.clone();
             state.snapshot.queues.insert(queue_key.clone(), migrated);
             self.publish(&mut state)?;
         }
@@ -464,31 +466,23 @@ impl Workbench {
         let sequence = self.state.lock().await.sessions.entry(queue_key.clone()).or_default().sequence;
         let response = self.host.call(&queue.device, "turn/start", params).await;
         self.synchronize_events().await;
+        let response = response?;
+        ensure!(response["turn"]["id"].is_string(), "未收到回合确认，请查看会话后决定是否重试");
         let mut state = self.state.lock().await;
-        match response {
-            Ok(response) if response["turn"]["id"].is_string() => {
-                let session = state.sessions.entry(queue_key.clone()).or_default();
-                ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
-                if session.sequence == sequence { session.running = response["turn"]["status"] != "completed"; }
-                if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
-                    if let Some(created) = state.snapshot.created.get_mut(&key(&queue.device, draft_id)) {
-                        created["thread"]["relayHistoryPending"] = json!(false);
-                    }
-                }
-                if let Some(current) = state.snapshot.queues.get_mut(&queue_key) {
-                    current.thread["relayHistoryPending"] = json!(false);
-                    current.items.retain(|row| row.id != item.id);
-                }
-            },
-            result => {
-                let error = match result { Err(error) => error.to_string(), _ => "未收到回合确认，请查看会话后决定是否重试".into() };
-                if let Some(current) = state.snapshot.queues.get_mut(&queue_key) {
-                    current.paused = Some(error.clone());
-                    if let Some(row) = current.items.iter_mut().find(|row| row.id == item.id) { row.status = "failed".into(); row.error = Some(error); }
-                }
-            },
+        let session = state.sessions.entry(queue_key.clone()).or_default();
+        ensure!(session.epoch == epoch, "发送时连接已变化，请查看会话确认提交结果");
+        if session.sequence == sequence { session.running = response["turn"]["status"] != "completed"; }
+        if let Some(draft_id) = queue.thread["relayDraftId"].as_str() {
+            if let Some(created) = state.snapshot.created.get_mut(&key(&queue.device, draft_id)) {
+                created["thread"]["relayHistoryPending"] = json!(false);
+            }
         }
-        self.publish(&mut state)?;
+        if let Some(current) = state.snapshot.queues.get_mut(&queue_key) {
+            current.thread["relayHistoryPending"] = json!(false);
+            current.items.retain(|row| row.id != item.id);
+        }
+        // 已确认的消息从内存移除。保存失败作为诊断发布。
+        if let Err(error) = self.publish(&mut state) { self.report(error); }
         Ok(())
     }
 }

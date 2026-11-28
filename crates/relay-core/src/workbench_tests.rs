@@ -209,8 +209,15 @@ async fn queue_aware_commands_apply_policy_before_the_host_call() {
 }
 
 #[derive(Clone,Copy)]
-enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, Lost }
-struct Fixture { host:Arc<Host>, bench:Arc<Workbench>, turns:Arc<Mutex<Vec<Value>>>, controls:mpsc::Sender<Control>, cancel:CancellationToken }
+enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, ClosedAfterMigration, Lost }
+struct Fixture {
+    host: Arc<Host>,
+    bench: Arc<Workbench>,
+    turns: Arc<Mutex<Vec<Value>>>,
+    controls: mpsc::Sender<Control>,
+    cancel: CancellationToken,
+    pending_reply: Arc<Notify>,
+}
 async fn fixture(scenario:Scenario)->Fixture {
     let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint=format!("ws://{}",listener.local_addr().unwrap());
@@ -220,6 +227,8 @@ async fn fixture(scenario:Scenario)->Fixture {
     let recorded=turns.clone();
     let cancel=CancellationToken::new();
     let server_cancel=cancel.clone();
+    let pending_reply = Arc::new(Notify::new());
+    let server_pending_reply = pending_reply.clone();
     let (controls,mut commands)=mpsc::channel::<Control>(8);
     tokio::spawn(async move {
         let (stream,_)=listener.accept().await.unwrap();
@@ -259,7 +268,10 @@ async fn fixture(scenario:Scenario)->Fixture {
                         remote::send(&transport.outgoing, &mut send, &Control::Event { message }).await.unwrap();
                         match scenario {
                             Scenario::StaleApproval => json!({"requests": [request]}),
-                            Scenario::InvalidApprovalSnapshot => json!({}),
+                            Scenario::InvalidApprovalSnapshot => {
+                                server_pending_reply.notified().await;
+                                json!({})
+                            },
                             _ => json!({"requests": []}),
                         }
                     } else {json!({"requests":[]})}
@@ -268,8 +280,14 @@ async fn fixture(scenario:Scenario)->Fixture {
                     recorded.lock().await.push(params.clone());
                     if matches!(scenario,Scenario::Lost){server_cancel.cancel();break;}
                     let turn_id=format!("turn-{}",recorded.lock().await.len());
-                    for (method,status) in [("turn/started","inProgress"),("turn/completed","completed")] {
-                        remote::send(&transport.outgoing,&mut send,&Control::Event{message:json!({"method":method,"params":{"threadId":params["threadId"],"turn":{"id":turn_id,"status":status,"items":[]}}})}).await.unwrap();
+                    if matches!(scenario, Scenario::ClosedAfterMigration) {
+                        remote::send(&transport.outgoing, &mut send, &Control::Event { message: json!({
+                            "method": "thread/closed", "params": {"threadId": params["threadId"]}
+                        }) }).await.unwrap();
+                    } else {
+                        for (method,status) in [("turn/started","inProgress"),("turn/completed","completed")] {
+                            remote::send(&transport.outgoing,&mut send,&Control::Event{message:json!({"method":method,"params":{"threadId":params["threadId"],"turn":{"id":turn_id,"status":status,"items":[]}}})}).await.unwrap();
+                        }
                     }
                     json!({"turn":{"id":turn_id,"status":"inProgress","items":[]}})
                 },
@@ -283,7 +301,7 @@ async fn fixture(scenario:Scenario)->Fixture {
     bench.start();
     host.add(PairConfig{id:"peer".into(),endpoint,mode:ConnectionMode::Lan,role:Role::Initiator,peer:None,approved:true},code).await.unwrap();
     until(async || host.views().await[0].state=="connected").await;
-    Fixture{host,bench,turns,controls,cancel}
+    Fixture{host,bench,turns,controls,cancel,pending_reply}
 }
 #[tokio::test]
 async fn native_queue_drains_without_a_webview_when_completion_precedes_response() {
@@ -329,6 +347,7 @@ async fn ignores_an_approval_snapshot_resolved_before_its_response() {
 #[tokio::test]
 async fn invalid_approval_snapshot_releases_the_read_and_pauses_the_queue() {
     let f = fixture(Scenario::InvalidApprovalSnapshot).await;
+    f.pending_reply.notify_one();
     f.bench.enqueue("peer".into(), json!({"id": "thread"}), item("first"), None).await.unwrap();
     until(async || f.bench.snapshot().await.queues[&key("peer", "thread")].paused.is_some()).await;
     let state = f.bench.state.lock().await;
@@ -336,6 +355,25 @@ async fn invalid_approval_snapshot_releases_the_read_and_pauses_the_queue() {
     assert_eq!(state.snapshot.queues[&key("peer", "thread")].paused.as_deref(), Some("无法确认待处理审批"));
     drop(state);
     assert!(f.turns.lock().await.is_empty());
+    f.cancel.cancel();
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_failed_read_cannot_pause_another_queue_with_the_same_item_id() {
+    let f = fixture(Scenario::InvalidApprovalSnapshot).await;
+    let target = key("peer", "thread");
+    let other = key("other", "thread");
+    f.bench.enqueue("other".into(), json!({"id": "thread"}), item("same"), None).await.unwrap();
+    f.bench.enqueue("peer".into(), json!({"id": "thread"}), item("same"), None).await.unwrap();
+    until(async || f.bench.state.lock().await.approval_read.is_some()).await;
+    f.bench.remove(&target, "same", None).await.unwrap();
+    f.bench.enqueue("peer".into(), json!({"id": "thread"}), item("next"), None).await.unwrap();
+    f.pending_reply.notify_one();
+
+    until(async || !f.bench.snapshot().await.queues.contains_key(&target)).await;
+    assert_eq!(f.bench.snapshot().await.queues[&other].paused, None);
+    assert_eq!(f.turns.lock().await.len(), 1);
     f.cancel.cancel();
     f.host.shutdown().await;
 }
@@ -350,6 +388,25 @@ async fn migrates_a_new_thread_and_its_entire_queue() {
     assert_eq!(f.bench.snapshot().await.created[&key("peer","draft")]["thread"]["id"],"created");
     f.cancel.cancel();f.host.shutdown().await;
 }
+#[tokio::test]
+async fn a_failed_dispatch_follows_its_queue_to_the_created_thread() {
+    let f = fixture(Scenario::ClosedAfterMigration).await;
+    let draft = key("peer", "draft");
+    let created = key("peer", "created");
+    let other = key("other", "created");
+    f.bench.enqueue("other".into(), json!({"id": "created"}), item("same"), None).await.unwrap();
+    f.bench.enqueue("peer".into(), json!({"id": "draft", "relayDraft": true, "relayDraftId": "draft", "cwd": "/project"}), item("same"), None).await.unwrap();
+
+    until(async || f.bench.snapshot().await.queues.get(&created).is_some_and(|queue| queue.items[0].status == "failed")).await;
+    let snapshot = f.bench.snapshot().await;
+    assert!(!snapshot.queues.contains_key(&draft));
+    assert_eq!(snapshot.queues[&created].items[0].error.as_deref(), Some("发送时连接已变化，请查看会话确认提交结果"));
+    assert_eq!(snapshot.queues[&other].paused, None);
+    assert_eq!(f.turns.lock().await.len(), 1);
+    f.cancel.cancel();
+    f.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn unknown_submission_is_failed_and_never_replayed() {
     let f=fixture(Scenario::Lost).await;
