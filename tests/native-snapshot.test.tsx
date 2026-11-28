@@ -23,7 +23,7 @@ const device: Device = {
 };
 const initial: Snapshot = {
   settings: { identity: { id: "local", name: "本机", platform: "windows" }, codexPath: "", relayUrl: "", listenPort: 47321, sharing: false, theme: "system", devices: [] },
-  devices: [device], addresses: [], diagnostics: [], listenerError: null,
+  devices: [device], addresses: [], diagnostics: [], diagnosticsRevision: 0, listenerError: null,
   capabilities: { localExecution: true, hostSharing: true, backgroundConnection: false },
 };
 
@@ -48,11 +48,51 @@ it("keeps the newer settings and device list when responses complete out of orde
   const newer = result.current.refresh();
   const updated: Snapshot = { ...initial, devices: [], settings: { ...initial.settings, theme: "dark" } };
   await act(async () => { resolveNewer(updated); await newer; });
-  act(() => publish({ type: "diagnostic", message: "连接已恢复" }));
+  const diagnostic = { diagnostics: ["连接已恢复"], diagnosticsRevision: 1 };
+  act(() => publish({ type: "diagnostic", message: "连接已恢复", ...diagnostic }));
   await act(async () => { resolveOlder(initial); await older; });
-  const current = { ...updated, diagnostics: ["连接已恢复"] };
+  const current = { ...updated, ...diagnostic };
   expect(result.current.snapshot).toEqual(current);
   expect(await older).toEqual(current);
+});
+
+it("preserves diagnostics received before the startup snapshot", async () => {
+  const resolve = pendingRead();
+  const onError = vi.fn();
+  const { result } = renderHook(() => useNativeSnapshot(vi.fn(), onError));
+  await act(async () => {});
+  const diagnostic = { diagnostics: ["连接中断"], diagnosticsRevision: 1 };
+  act(() => publish({ type: "diagnostic", message: "连接中断", device: device.id, ...diagnostic }));
+  await act(async () => { resolve(initial); });
+
+  expect(result.current.snapshot).toMatchObject(diagnostic);
+  expect(onError).toHaveBeenCalledExactlyOnceWith({ device: device.id, message: "连接中断" });
+});
+
+it("projects each native diagnostic revision once while preserving repeated messages", async () => {
+  const { result } = renderHook(() => useNativeSnapshot(vi.fn(), vi.fn()));
+  await act(async () => {});
+  const resolve = pendingRead(), reading = result.current.refresh();
+  const first = { diagnostics: ["连接中断"], diagnosticsRevision: 1 };
+  const latest = { diagnostics: ["连接中断", "连接中断"], diagnosticsRevision: 2 };
+  act(() => publish({ type: "diagnostic", message: "连接中断", ...latest }));
+  await act(async () => { resolve({ ...initial, ...first }); await reading; });
+  expect(result.current.snapshot).toMatchObject(latest);
+  act(() => publish({ type: "diagnostic", message: "连接中断", ...first }));
+  expect(result.current.snapshot).toMatchObject(latest);
+});
+
+it("accepts newer diagnostics from a response with older settings", async () => {
+  const { result } = renderHook(() => useNativeSnapshot(vi.fn(), vi.fn()));
+  await act(async () => {});
+  const resolveOlder = pendingRead(), resolveNewer = pendingRead();
+  const older = result.current.refresh(), newer = result.current.refresh();
+  const settings = { ...initial.settings, theme: "dark" as const };
+  await act(async () => { resolveNewer({ ...initial, settings }); await newer; });
+  const diagnostics = { diagnostics: ["后台连接中断"], diagnosticsRevision: 1 };
+  await act(async () => { resolveOlder({ ...initial, ...diagnostics }); await older; });
+
+  expect(result.current.snapshot).toEqual({ ...initial, settings, ...diagnostics });
 });
 
 it("keeps a removed device out when a preceding snapshot arrives late", async () => {

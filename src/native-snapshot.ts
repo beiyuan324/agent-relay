@@ -14,6 +14,7 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
   const current = useRef<Snapshot | null>(null);
   const lastRead = useRef(0);
   const deviceEvents = useRef(new Map<string, { position: number; device: Device | null }>());
+  const pendingDiagnostics = useRef<Pick<Snapshot, "diagnostics" | "diagnosticsRevision"> | null>(null);
 
   const publish = useCallback((next: Snapshot) => {
     current.current = next;
@@ -25,7 +26,16 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
     const started = ++position.current;
     const response = await command<Snapshot>("snapshot");
     if (stopped?.()) return null;
-    if (lastRead.current > started) return current.current;
+
+    const previous = current.current;
+    const latest = previous ?? pendingDiagnostics.current;
+    const { diagnostics, diagnosticsRevision } = latest && latest.diagnosticsRevision >= response.diagnosticsRevision ? latest : response;
+    if (previous && lastRead.current > started) {
+      if (diagnosticsRevision === previous.diagnosticsRevision) return previous;
+      const next = { ...previous, diagnostics, diagnosticsRevision };
+      publish(next);
+      return next;
+    }
 
     const devices = new Map(response.devices.map(device => [device.id, device]));
     for (const [id, update] of deviceEvents.current) {
@@ -33,7 +43,8 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
       else if (update.device) devices.set(id, update.device);
       else devices.delete(id);
     }
-    const next = { ...response, devices: [...devices.values()] };
+    const next = { ...response, devices: [...devices.values()], diagnostics, diagnosticsRevision };
+    pendingDiagnostics.current = null;
     lastRead.current = started;
     publish(next);
     return next;
@@ -57,10 +68,15 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
             publish({ ...previous, devices });
           }
         } else if (event.type === "diagnostic") {
-          const { device, message: text } = event;
-          callbacks.current.onError(device === undefined ? text : { device, message: text });
+          const { device, message: text, diagnostics, diagnosticsRevision } = event;
           const previous = current.current;
-          if (previous) publish({ ...previous, diagnostics: [...previous.diagnostics.slice(-99), text] });
+          const latest = previous ?? pendingDiagnostics.current;
+          if (!latest || diagnosticsRevision > latest.diagnosticsRevision) {
+            const next = { diagnostics, diagnosticsRevision };
+            if (previous) publish({ ...previous, ...next });
+            else pendingDiagnostics.current = next;
+          }
+          callbacks.current.onError(device === undefined ? text : { device, message: text });
         } else {
           callbacks.current.onCodexEvent(event);
         }

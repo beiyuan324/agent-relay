@@ -28,8 +28,47 @@ struct Desktop {
     path: PathBuf,
     mutation: Mutex<()>,
     saved: Mutex<Option<Vec<u8>>>,
-    diagnostics: Mutex<VecDeque<String>>,
+    diagnostics: Mutex<Diagnostics>,
 }
+
+#[derive(Default)]
+struct Diagnostics {
+    revision: u64,
+    messages: VecDeque<String>,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DiagnosticSnapshot {
+    diagnostics_revision: u64,
+    diagnostics: Vec<String>,
+}
+
+impl Diagnostics {
+    fn record(&mut self, message: String) {
+        if self.messages.len() == 100 {
+            self.messages.pop_front();
+        }
+        self.messages.push_back(message);
+        self.revision += 1;
+    }
+
+    fn snapshot(&self) -> DiagnosticSnapshot {
+        DiagnosticSnapshot {
+            diagnostics_revision: self.revision,
+            diagnostics: self.messages.iter().cloned().collect(),
+        }
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct DiagnosticEvent {
+    #[serde(flatten)]
+    event: AppEvent,
+    #[serde(flatten)]
+    snapshot: DiagnosticSnapshot,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all="camelCase")]
 struct Capabilities { local_execution: bool, host_sharing: bool, background_connection: bool }
@@ -39,7 +78,8 @@ struct Snapshot {
     settings: Settings,
     devices: Vec<relay_core::DeviceView>,
     addresses: Vec<relay::Address>,
-    diagnostics: Vec<String>,
+    #[serde(flatten)]
+    diagnostics: DiagnosticSnapshot,
     listener_error: Option<String>,
     capabilities: Capabilities,
 }
@@ -58,18 +98,26 @@ impl Desktop {
     }
     async fn snapshot(&self)->Snapshot {
         let settings=self.host.snapshot().await;
-        Snapshot {addresses:relay::addresses(settings.listen_port),settings,devices:self.host.views().await,diagnostics:self.diagnostics.lock().await.iter().cloned().collect(),listener_error:self.host.listener_error().await,
-            capabilities: Capabilities { local_execution: !cfg!(target_os="android"), host_sharing: !cfg!(target_os="android"), background_connection: cfg!(target_os="android") }}
+        let devices = self.host.views().await;
+        let diagnostics = self.diagnostics.lock().await.snapshot();
+        Snapshot {
+            addresses: relay::addresses(settings.listen_port),
+            settings, devices, diagnostics,
+            listener_error: self.host.listener_error().await,
+            capabilities: Capabilities {
+                local_execution: !cfg!(target_os = "android"),
+                host_sharing: !cfg!(target_os = "android"),
+                background_connection: cfg!(target_os = "android"),
+            },
+        }
     }
     async fn report_diagnostic(&self, message: String, device: Option<String>) {
-        {
-            let mut diagnostics = self.diagnostics.lock().await;
-            if diagnostics.len() >= 100 {
-                diagnostics.pop_front();
-            }
-            diagnostics.push_back(message.clone());
-        }
-        emit("relay:event", AppEvent::Diagnostic { message, device });
+        let mut diagnostics = self.diagnostics.lock().await;
+        diagnostics.record(message.clone());
+        emit("relay:event", DiagnosticEvent {
+            event: AppEvent::Diagnostic { message, device },
+            snapshot: diagnostics.snapshot(),
+        });
     }
 }
 fn error(error:anyhow::Error)->String{error.to_string()}
@@ -95,7 +143,7 @@ async fn initialize(path:PathBuf)->Result<Arc<Desktop>> {
     let host=Host::new(settings);
     let workspace_path=if cfg!(target_os="android"){Some(path.with_file_name("workbench.json"))}else{None};
     let workbench=Workbench::new(host.clone(),workspace_path)?;
-    let state=Arc::new(Desktop {host:host.clone(),workbench:workbench.clone(),path,mutation:Mutex::new(()),saved:Mutex::new(None),diagnostics:Mutex::new(VecDeque::new())});
+    let state=Arc::new(Desktop {host:host.clone(),workbench:workbench.clone(),path,mutation:Mutex::new(()),saved:Mutex::new(None),diagnostics:Mutex::default()});
     let mut events=host.subscribe();
     let event_state=state.clone();
     tauri::async_runtime::spawn(async move {
@@ -294,7 +342,7 @@ mod tests {
     fn desktop(path: PathBuf) -> Desktop {
         let host = Host::new(Settings::default());
         Desktop { workbench: relay_core::workbench::Workbench::new(host.clone(), None).unwrap(), host, path, mutation: Mutex::new(()),
-            saved: Mutex::new(None), diagnostics: Mutex::new(VecDeque::new()) }
+            saved: Mutex::new(None), diagnostics: Mutex::default() }
     }
 
     #[tokio::test]
@@ -304,8 +352,24 @@ mod tests {
         for number in 0..103 {
             state.report_diagnostic(format!("记录 {number}"), None).await;
         }
-        let snapshot = state.snapshot().await;
-        assert_eq!(snapshot.diagnostics, (3..103).map(|number| format!("记录 {number}")).collect::<Vec<_>>());
+        let snapshot = serde_json::to_value(state.snapshot().await).unwrap();
+        assert_eq!(snapshot["diagnosticsRevision"], 103);
+        assert_eq!(snapshot["diagnostics"], serde_json::json!((3..103).map(|number| format!("记录 {number}")).collect::<Vec<_>>()));
+    }
+
+    #[test]
+    fn diagnostic_event_carries_the_native_revision_and_preserves_its_shape() {
+        let mut diagnostics = Diagnostics::default();
+        diagnostics.record("连接中断".into());
+        diagnostics.record("连接中断".into());
+        let event = DiagnosticEvent {
+            event: AppEvent::Diagnostic { message: "连接中断".into(), device: Some("peer".into()) },
+            snapshot: diagnostics.snapshot(),
+        };
+        assert_eq!(serde_json::to_value(event).unwrap(), serde_json::json!({
+            "type": "diagnostic", "device": "peer", "message": "连接中断",
+            "diagnosticsRevision": 2, "diagnostics": ["连接中断", "连接中断"],
+        }));
     }
 
     #[tokio::test]

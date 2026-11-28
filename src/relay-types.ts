@@ -8,13 +8,17 @@ export interface Settings {
   identity: Identity; codexPath: string; relayUrl: string; listenPort: number;
   sharing: boolean; theme: "system" | "light" | "dark"; devices: Json[];
 }
-export interface Snapshot {
+interface DiagnosticSnapshot {
+  diagnostics: string[];
+  diagnosticsRevision: number;
+}
+export interface Snapshot extends DiagnosticSnapshot {
   settings: Settings; devices: Device[]; addresses: { name: string; url: string }[];
-  diagnostics: string[]; listenerError: string | null;
+  listenerError: string | null;
   capabilities: { localExecution: boolean; hostSharing: boolean; backgroundConnection: boolean };
 }
 export type RelayEvent =
   | { type: "device"; device: Device }
   | { type: "deviceRemoved"; id: string }
   | { type: "codex"; device: string; message: Json }
-  | { type: "diagnostic"; device?: string; message: string };
+  | ({ type: "diagnostic"; device?: string; message: string } & DiagnosticSnapshot);
