@@ -1,0 +1,53 @@
+# Relay 架构地图
+
+Relay 是 Codex 工作台。Windows 可以运行本机 Codex，也可以通过已配对设备操作远端。Android 通过同一套 WebView 界面操作远端，Rust 内核负责在界面关闭时维持连接和调度待发消息。Cloudflare Worker 提供可选的密文中继。现有安装的设置、配对和会话数据，以及旧版 Codex 的可用路径，都是迁移约束。
+
+## 运行依赖
+
+```mermaid
+flowchart LR
+  UI["React 工作台和界面"] --> IPC["Tauri 命令与事件"]
+  IPC --> W["relay-core Workbench"]
+  IPC --> H["relay-core Host"]
+  W --> H
+  H --> C["Windows Codex adapter"]
+  C --> CLI["本机 Codex app-server 与桌面状态"]
+  H --> P["remote / crypto / net"]
+  H --> T["tunnel / net"]
+  T --> CF["Cloudflare Worker / RelayRoom"]
+  P --> Peer["已配对设备"]
+  CF --> Peer
+  IPC <--> A["Android JNI / Activity / Service"]
+  IPC --> U["Windows updater / tray"]
+```
+
+局域网直连与 Workers 异地中继共用内核加密会话。Worker 的 `agent`／`phone` 是隧道角色，两端完成配对后可根据设备能力决定谁执行任务。Android JNI 的双向调用是平台边界。Tauri 指令和事件、Rust 与 Worker 的隧道消息、Rust 与 Codex 的 RPC 分属三条契约。
+
+| 模块 | 入口和所有权 | 直接依赖与改动边界 |
+| --- | --- | --- |
+| 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | 设备与设置来自 Tauri。导航选择和布局偏好在 WebView。避免把原生副作用下放给呈现组件。 |
+| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `workbench-state.ts` 执行缓存裁剪、历史与流式数据合并。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。 |
+| 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |
+| Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
+| 工作区内核 | `workbench::Workbench` 接收队列和草稿命令，发布带 revision 的快照 | 依赖 `Host` 获取执行事件和下发请求。负责顺序、确认、暂停、持久化和草稿会话迁移。 |
+| 设备连接 | `host::Host` 管理设备、共享、请求、连接生命周期 | `relay.rs` 处理邀请和本机连接地址。`remote.rs`、`crypto.rs`、`net.rs` 实现加密控制协议和传输，`tunnel.rs` 翻译 Worker 帧。`model.rs` 定义设备及控制协议数据。 |
+| 本机执行 | `codex::Codex` 负责 app-server 生命周期及 Relay 支持的调用 | `approvals.rs` 校验审批载荷，`projects.rs`／`prompts.rs` 读取桌面状态和自定义提示词，`discovery.rs` 查找安装及命令路径。编译功能 `local-executor` 将这条链限制在支持本机执行的构建。 |
+| Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`RelayService`／`RelayNative` 管理后台、通知、系统权限和 Keystore。`AndroidUpdates` 管理 APK 下载和安装 | Kotlin 通过 JNI 调用 Tauri Rust 运行时。共享业务数据通过原生工作台传给 WebView。 |
+| Workers | `workers/relay/src/index.ts` 的 `fetch` 路由、`RelayRoom` 负责隧道注册、转发和排队 | Durable Object 的 WebSocket attachment、storage 和 alarm 支持休眠恢复。隧道帧由 `tunnel.rs` 消费，端到端身份验证由客户端完成。 |
+| 工具链 | Vite/TypeScript/Vitest、Cargo workspace、Tauri/Gradle、Wrangler、GitHub Actions | 前端、Rust 和 Worker 验证有独立入口。Windows 和 Android 安装包由各自流程签名，发布契约包括版本、文件名、签名和清单。 |
+
+## 状态所有权
+
+| 状态 | 权威来源 | 界面或持久化投影 |
+| --- | --- | --- |
+| 身份、配对记录、本机设置与共享开关 | `Host` 和 `model::Settings` | Tauri 保存 `settings.json`，同时发布设备快照和诊断。配对密钥通过平台凭据管理器保存。 |
+| 连接、对端身份、对端共享 | `Host` 的 peer／connection | 从加密连接及审批事件派生 `DeviceView`。Worker 的注册状态仅用于路由。 |
+| 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex；Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列自行向执行端确认是否可发。 |
+| 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
+| 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |
+| 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好，原生系统负责窗口、IME、通知及更新安装。 |
+| 设置／中继诊断和更新状态 | Tauri 运行时、内核及各平台 updater | `relay:event`、`relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
+
+依赖方向从 UI 编排指向功能模块，从平台装配指向内核，从内核应用功能指向外部协议适配。Worker 不依赖 WebView。项目路径的显示/分组比较、执行端路径识别和访问控制各按其作用域处理。
+
+后续工作见[任务池](./backlog.md)、[决策记录](./decisions.md)和[验证进度](./progress.md)。
