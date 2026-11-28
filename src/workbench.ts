@@ -3,14 +3,17 @@ import { message } from "./presentation";
 import { call } from "./api";
 import type { Json, RelayEvent } from "./relay-types";
 import type { ComposerDraft } from "./mentions";
-import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot } from "./native-workbench";
+import { useNativeWorkbench, type DraftTransition, type MessageOptions, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
 import type { CollaborationMode } from "./slash-commands";
 import { useProjectCatalog } from "./project-catalog";
 import { useThreadList } from "./thread-list";
 import { useConversationCache } from "./conversation-cache";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
+export { applyEvent } from "./workbench-state";
+
 type Session = { ready: boolean; resumeError?: string; historyError?: string };
+const draftKeyOf = (device: string, id: string, thread?: Json) => keyOf(device, thread?.relayDraftId || id);
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
   const [archiveExpanded, setArchiveExpanded] = useState(false);
@@ -29,6 +32,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   }, []);
   const newThreads = useRef<Record<string, Json>>({});
   const createdIds = useRef<Record<string, string>>({});
+  const pendingEnqueues = useRef(new Map<string, { modeOnAccept?: CollaborationMode }>());
   const [models, setModels] = useState<Json[]>([]);
   const [environment, setEnvironment] = useState<Json | null>(null);
   const [permissions, setPermissions] = useState<Json | null>(null);
@@ -525,17 +529,33 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (thread.relayHistoryPending === false && target === active.current.device) refreshThreadLists();
     }
   }
-  const send = async (draft: ComposerDraft, model: string, effort: string, collaborationMode?: CollaborationMode, serviceTier?: string, draftTransition?: DraftTransition): Promise<boolean> => {
+  const send = async (draft: ComposerDraft, { draftTransition, applyModeOnAccept, ...options }: MessageOptions & {
+    draftTransition?: DraftTransition;
+    applyModeOnAccept?: boolean;
+  }): Promise<boolean> => {
     const { device: target, selected: id, available } = active.current;
     if (!id || !available || !draft.text.trim()) return false;
     const key = keyOf(target, id);
     if (!currentSessions.current.get(key)?.ready || archiveFlags.current[key] === true || archiveMutations.current.has(key)) return false;
     if (commandLocks.current[key]) { onErrorRef.current(commandLocks.current[key]); return false; }
-    if (collaborationMode && !model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
+    if (options.collaborationMode && !options.model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
     const source = readCache(key);
     if (!source) return false;
+    const draftKey = draftKeyOf(target, id, source);
+    if (pendingEnqueues.current.has(draftKey)) return false;
+    const pending = { modeOnAccept: applyModeOnAccept ? options.collaborationMode : undefined };
+    pendingEnqueues.current.set(draftKey, pending);
     const thread = { id: source.id, cwd: source.cwd, projectId: source.projectId, relayDraft: source.relayDraft, relayDraftId: source.relayDraftId, relayModel: source.relayModel, relayHistoryPending: source.relayHistoryPending };
-    return enqueue(target, thread, { draft, model, effort, collaborationMode, serviceTier }, draftTransition);
+    try {
+      const accepted = await enqueue(target, thread, { draft, ...options }, draftTransition);
+      if (accepted && pending.modeOnAccept) {
+        const currentKey = keyOf(target, createdIds.current[draftKey] ?? id);
+        updateComposerOptions(currentKey, { relayMode: pending.modeOnAccept });
+      }
+      return accepted;
+    } finally {
+      pendingEnqueues.current.delete(draftKey);
+    }
   };
 
   const runCommand = async (method: string, params: Json = {}, expected = { device, id: selected }): Promise<Json> => {
@@ -585,19 +605,22 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (!startsWork && commandTokens.current[key] === operation) updateCommand(key);
     }
   };
+  function updateComposerOptions(key: string, options: { relayMode?: CollaborationMode | null; relayServiceTier?: string }) {
+    const draft = newThreads.current[key];
+    if (draft) newThreads.current[key] = { ...draft, ...options };
+    setCache(previous => previous[key] ? { ...previous, [key]: { ...previous[key], ...options } } : previous);
+  }
   const setMode = (mode: CollaborationMode | null) => {
-    const current = active.current;
-    if (!current.selected) return;
-    const key = keyOf(current.device, current.selected);
-    if (newThreads.current[key]) newThreads.current[key] = { ...newThreads.current[key], relayMode: mode };
-    setCache(previous => ({ ...previous, [key]: { ...previous[key], relayMode: mode } }));
+    const { device, selected } = active.current;
+    if (!selected) return;
+    const key = keyOf(device, selected);
+    const pending = pendingEnqueues.current.get(draftKeyOf(device, selected, readCache(key)));
+    if (pending) pending.modeOnAccept = undefined;
+    updateComposerOptions(key, { relayMode: mode });
   };
   const setServiceTier = (tier: string) => {
-    const current = active.current;
-    if (!current.selected) return;
-    const key = keyOf(current.device, current.selected);
-    if (newThreads.current[key]) newThreads.current[key] = { ...newThreads.current[key], relayServiceTier: tier };
-    setCache(previous => ({ ...previous, [key]: { ...previous[key], relayServiceTier: tier } }));
+    const { device, selected } = active.current;
+    if (selected) updateComposerOptions(keyOf(device, selected), { relayServiceTier: tier });
   };
 
   const removeQueued = async (id: string, restoreDraft?: string) => {
@@ -661,7 +684,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   };
   const selectedQueue = selected ? queues[keyOf(device, selected)] : undefined;
   return {
-    threads, selected, thread, models, environment, permissions, requests: requests[device] || [],
+    threads, selected, thread, draftKey: draftKeyOf(device, selected || "", thread),
+    models, environment, permissions, requests: requests[device] || [],
     projectCatalog, projectsLoading, projectsError,
     archivedThreads, archivedNextCursor, archivedLoading, archivedError, archiveExpanded, toggleArchive,
     changeArchive, archiveReason,

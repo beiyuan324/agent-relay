@@ -62,6 +62,14 @@ async function enqueueDraft(text: string) {
   return ipc.mock.calls.find(([method]) => method === "queue_enqueue")?.[1]?.item;
 }
 
+function deferEnqueue() {
+  let finish!: () => void;
+  const pending = new Promise<NativeWorkbenchSnapshot>(resolve => { finish = () => resolve(workbench); });
+  const original = ipc.getMockImplementation()!;
+  ipc.mockImplementation((...args) => args[0] === "queue_enqueue" ? pending : original(...args));
+  return async () => { await act(async () => { finish(); }); };
+}
+
 it("keeps an explicitly selected host default and omits the turn model override", async () => {
   await openFirstThread();
   fireEvent.change(modelSelect(), { target: { value: "" } });
@@ -145,4 +153,49 @@ it("resolves the host default to a concrete model only when the mode requires it
 
   expect(modelSelect().value).toBe("");
   expect(await enqueueDraft("先制定计划")).toMatchObject({ model: "alpha", effort: "", collaborationMode: "plan" });
+});
+
+it("keeps the submitted plan mode with its source thread after navigation", async () => {
+  const finish = deferEnqueue();
+  await openFirstThread();
+  expect(await enqueueDraft("/plan 先整理文件")).toMatchObject({ collaborationMode: "plan" });
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "乙会话" })); });
+  await finish();
+  expect(screen.getByRole("button", { name: "默认模式" })).toBeTruthy();
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "甲会话" })); });
+  expect(screen.getByRole("button", { name: "计划模式" })).toBeTruthy();
+  expect(composer().value).toBe("");
+});
+
+it("keeps a newer explicit mode choice when the queued plan is accepted", async () => {
+  const finish = deferEnqueue();
+  await openFirstThread();
+  expect(await enqueueDraft("/plan 先整理文件")).toMatchObject({ collaborationMode: "plan" });
+  fireEvent.click(screen.getByRole("button", { name: "默认模式" }));
+  fireEvent.click(screen.getByRole("button", { name: "计划模式" }));
+
+  await finish();
+  expect(screen.getByRole("button", { name: "默认模式" })).toBeTruthy();
+});
+
+it("switches the plan's source thread to default mode after accepting implementation", async () => {
+  const read = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => args[1] === "thread/turns/list" && args[2].threadId === "first"
+    ? { data: [{ id: "turn", status: "completed", items: [{ id: "plan", type: "plan", text: "先整理文件" }] }] }
+    : read(...args));
+  const finish = deferEnqueue();
+  await openFirstThread();
+  fireEvent.click(screen.getByRole("button", { name: "默认模式" }));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "实施此计划" })); });
+  expect(ipc.mock.calls.find(([method]) => method === "queue_enqueue")?.[1]?.item).toMatchObject({ collaborationMode: "default" });
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "乙会话" })); });
+  fireEvent.click(screen.getByRole("button", { name: "默认模式" }));
+  await finish();
+  expect(screen.getByRole("button", { name: "计划模式" })).toBeTruthy();
+
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "甲会话" })); });
+  expect(screen.getByRole("button", { name: "默认模式" })).toBeTruthy();
 });

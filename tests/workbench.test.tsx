@@ -243,7 +243,7 @@ it("delegates sending to native code and ignores an older queue revision", async
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();
   await act(async () => { await result.current.open("thread"); });
-  await act(async () => { expect(await result.current.send({ text: "hello", mentions: [] }, "", "")).toBe(true); });
+  await act(async () => { expect(await result.current.send({ text: "hello", mentions: [] }, { model: "", effort: "" })).toBe(true); });
   expect(ipc.mock.calls.some(([method]) => method === "queue_enqueue")).toBe(true);
   expect(rpc.mock.calls.some(([, method]) => method === "turn/start")).toBe(false);
   act(() => {
@@ -262,7 +262,7 @@ it("uses the same session readiness for rendering and sending after a close", as
   const draft = { text: "继续", mentions: [] };
   await act(async () => {
     result.current.event(event("thread/closed", { threadId: "thread" }));
-    expect(await result.current.send(draft, "", "")).toBe(false);
+    expect(await result.current.send(draft, { model: "", effort: "" })).toBe(false);
   });
   expect(result.current.ready).toBe(false);
   expect(result.current.resumeError).toContain("会话已关闭");
@@ -270,7 +270,7 @@ it("uses the same session readiness for rendering and sending after a close", as
 
   await act(async () => { await result.current.open("thread"); });
   expect(result.current.ready).toBe(true);
-  await act(async () => { expect(await result.current.send(draft, "", "")).toBe(true); });
+  await act(async () => { expect(await result.current.send(draft, { model: "", effort: "" })).toBe(true); });
 });
 it("does not let an in-flight resume reopen a closed session", async () => {
   const resume = deferred();
@@ -298,7 +298,7 @@ it("keeps a local draft usable when the Codex process exits", async () => {
   act(() => result.current.event(event("relay/codexExited")));
   expect(result.current.ready).toBe(true);
   await act(async () => {
-    expect(await result.current.send({ text: "新会话", mentions: [] }, "", "")).toBe(true);
+    expect(await result.current.send({ text: "新会话", mentions: [] }, { model: "", effort: "" })).toBe(true);
   });
   expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
 });
@@ -326,7 +326,7 @@ it("retains the input when native enqueueing fails", async () => {
     if (method === "queue_enqueue") throw new Error("无法保存待发消息");
     return emptySnapshot;
   });
-  await act(async () => { expect(await result.current.send({ text: "保留草稿", mentions: [] }, "", "")).toBe(false); });
+  await act(async () => { expect(await result.current.send({ text: "保留草稿", mentions: [] }, { model: "", effort: "" })).toBe(false); });
   expect(result.current.queue).toEqual([]);
   expect(onError).toHaveBeenCalledWith("无法保存待发消息");
 });
@@ -337,13 +337,39 @@ it("does not let a late enqueue response overwrite a newer queue event", async (
   await settle();
   await act(async () => { await result.current.open("thread"); });
   await act(async () => {
-    const sending = result.current.send(queuedItem.draft, "", "");
-    expect(await result.current.send(queuedItem.draft, "", "")).toBe(false);
+    const sending = result.current.send(queuedItem.draft, { model: "", effort: "" });
+    expect(await result.current.send(queuedItem.draft, { model: "", effort: "" })).toBe(false);
     publishQueue({ revision: 2 });
     reply.resolve({ ...emptySnapshot, revision: 1, queues: { [queueKey]: threadQueue } });
     expect(await sending).toBe(true);
   });
   expect(result.current.queue).toEqual([]);
+  expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
+});
+it("applies the accepted plan mode after the source draft becomes a real thread", async () => {
+  const reply = deferred<NativeWorkbenchSnapshot>();
+  ipc.mockImplementation(async (method: string) => method === "queue_enqueue" ? reply.promise : emptySnapshot);
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.create("/project", "model", "local"); });
+  const from = result.current.selected!;
+  const draftKey = result.current.draftKey;
+  let sending!: Promise<boolean>;
+  act(() => {
+    sending = result.current.send(queuedItem.draft, { model: "model", effort: "", collaborationMode: "plan", applyModeOnAccept: true });
+  });
+  const thread = { id: "created", relayDraft: false, relayDraftId: from, relayHistoryPending: true };
+  await act(async () => {
+    publishQueue({ revision: 2, created: { [draftKey]: { device: "local", from, thread, response: { model: "model" } } } });
+  });
+  expect(result.current.selected).toBe(thread.id);
+  expect(result.current.draftKey).toBe(draftKey);
+  await act(async () => {
+    expect(await result.current.send(queuedItem.draft, { model: "model", effort: "" })).toBe(false);
+    reply.resolve({ ...emptySnapshot, revision: 1 });
+    expect(await sending).toBe(true);
+  });
+  expect(result.current.collaborationMode).toBe("plan");
   expect(ipc.mock.calls.filter(([method]) => method === "queue_enqueue")).toHaveLength(1);
 });
 it("orders draft saves, enqueue transitions and queue restores even after a failed save", async () => {
@@ -370,7 +396,7 @@ it("orders draft saves, enqueue transitions and queue restores even after a fail
   let updated!: Promise<void>;
   await act(async () => {
     saved = result.current.saveDraft(queueKey, queuedItem.draft, null).catch(error => error);
-    sent = result.current.send(queuedItem.draft, "", "", undefined, undefined, transition);
+    sent = result.current.send(queuedItem.draft, { model: "", effort: "", draftTransition: transition });
     restored = result.current.removeQueued(queuedItem.id, queueKey);
     updated = result.current.saveDraft(queueKey, next, null);
   });

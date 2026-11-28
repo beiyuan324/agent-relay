@@ -15,7 +15,7 @@ import { MessageQueue } from "./MessageQueue";
 import { ContextUsage } from "./ContextUsage";
 import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./mentions";
 import { useComposerModel } from "./composer-model";
-import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
+import { SLASH_COMMANDS, expandPrompt, parseSlash, type CollaborationMode, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
 import { Inspector, Transcript } from "./Transcript";
@@ -162,7 +162,7 @@ export default function App() {
   const groupProjects = useMemo(() => groupProjectThreads(workbench.threads, workbench.projectCatalog, workbench.search), [workbench.threads, workbench.projectCatalog, workbench.search]);
   const archivedGroups = useMemo(() => groupProjectThreads(workbench.archivedThreads, workbench.projectCatalog, workbench.search).filter(group => group.threads.length), [workbench.archivedThreads, workbench.projectCatalog, workbench.search]);
   const projects = workbench.projectCatalog.data;
-  const key = deviceKey(deviceId, workbench.thread?.relayDraftId || workbench.selected || "");
+  const key = workbench.draftKey;
   const draftsRestored = useRef(false);
   const savedDrafts = useRef(new Map<string, ComposerDraft>());
   const editingQueueRef = useRef<string | null>(null);
@@ -286,8 +286,13 @@ export default function App() {
     return { ...command, disabledReason };
   }), [deviceId, promptCatalog, persisted, occupied, planPreset, modeCatalog.error, fastTierId, effortOptions.length, workbench.models.length, workbench.mode, workbench.requests, workbench.selected, workbench.commandBusy]);
   const consumeDraft = (sent: ComposerDraft, draftKey: string, next = EMPTY_DRAFT) => setDrafts(previous => previous[draftKey] === sent ? { ...previous, [draftKey]: next } : previous);
-  const enqueueDraft = (input: ComposerDraft, sent: ComposerDraft, next: ComposerDraft, mode?: "default" | "plan") =>
-    workbench.send(input, modelForTurn(mode), effort, mode, serviceTier, android ? { key, expected: sent, next } : undefined);
+  const sendMessage = (input: ComposerDraft, mode: CollaborationMode | undefined, {
+    draftChange, applyModeOnAccept,
+  }: { draftChange?: { expected: ComposerDraft; next: ComposerDraft }; applyModeOnAccept?: boolean } = {}) =>
+    workbench.send(input, {
+      model: modelForTurn(mode), effort, collaborationMode: mode, serviceTier, applyModeOnAccept,
+      draftTransition: android && draftChange ? { key, ...draftChange } : undefined,
+    });
   const togglePlan = () => {
     if (!planPreset && workbench.mode !== "plan") { setError("执行电脑未提供计划模式，请等待模式目录加载或升级 Codex。"); return; }
     workbench.setMode(workbench.mode === "plan" ? "default" : "plan");
@@ -314,9 +319,11 @@ export default function App() {
       if (command.id === "plan") {
         const next = argument === "off" || argument === "default" ? "default" : argument ? "plan" : workbench.mode === "plan" ? "default" : "plan";
         if (argument && !["on", "off", "default"].includes(argument)) {
-          if (!await enqueueDraft(editDraft(sent, argument), sent, EMPTY_DRAFT, next)) return;
-        }
-        workbench.setMode(next); consume(); return;
+          if (!await sendMessage(editDraft(sent, argument), next, {
+            draftChange: { expected: sent, next: EMPTY_DRAFT }, applyModeOnAccept: true,
+          })) return;
+        } else workbench.setMode(next);
+        consume(); return;
       }
       if (command.id === "model" && argument) {
         if (!selectModel(argument)) throw new Error("未找到此模型，请使用 /model 从列表选择。");
@@ -334,7 +341,8 @@ export default function App() {
       if (command.id === "skills" || command.id === "apps") { consume(editDraft(sent, (command.id === "skills" ? "$" : "@") + argument + (preserved?.text ? " " + preserved.text : ""))); window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(1 + argument.length, 1 + argument.length); }); return; }
       if (command.id === "init") {
         const input = editDraft(sent, "请检查当前项目，并为项目创建或完善 AGENTS.md，记录项目结构、开发约定、常用命令和注意事项。" + (argument ? "\n补充要求：" + argument : ""));
-        if (await enqueueDraft(input, sent, preserved || EMPTY_DRAFT, planPreset || workbench.collaborationMode ? workbench.mode : undefined)) consume();
+        const mode = planPreset || workbench.collaborationMode ? workbench.mode : undefined;
+        if (await sendMessage(input, mode, { draftChange: { expected: sent, next: preserved || EMPTY_DRAFT } })) consume();
         return;
       }
       if (command.id === "compact") { if (argument) throw new Error("/compact 不接受额外参数"); await workbench.runCommand("thread/compact/start", {}, scope); consume(); return; }
@@ -389,12 +397,11 @@ export default function App() {
       return;
     }
     const sent = draftState, draftKey = key;
-    if (await enqueueDraft(sent, sent, EMPTY_DRAFT, workbench.collaborationMode)) consumeDraft(sent, draftKey);
+    if (await sendMessage(sent, workbench.collaborationMode, { draftChange: { expected: sent, next: EMPTY_DRAFT } })) consumeDraft(sent, draftKey);
   };
   const implementPlan = async (plan: string) => {
     if (!canCompose || !planPreset) return;
-    const accepted = await workbench.send({ text: "请按以下计划开始实施：\n\n" + plan, mentions: [] }, modelForTurn("default"), effort, "default", serviceTier);
-    if (accepted) workbench.setMode("default");
+    await sendMessage({ text: "请按以下计划开始实施：\n\n" + plan, mentions: [] }, "default", { applyModeOnAccept: true });
   };
   const implementPlanRef = useRef(implementPlan); implementPlanRef.current = implementPlan;
   const onImplementPlan = useCallback((plan: string) => { void implementPlanRef.current(plan); }, []);

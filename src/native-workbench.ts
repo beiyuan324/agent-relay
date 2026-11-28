@@ -4,16 +4,18 @@ import { command, native, subscribeEvent } from "./api";
 import type { Json } from "./relay-types";
 import { referenceInput, type ComposerDraft } from "./mentions";
 import type { CollaborationMode } from "./slash-commands";
-import { deviceKey } from "./workbench-state";
 
-export interface QueuedMessage {
-  id: string;
-  draft: ComposerDraft;
-  input: Json[];
+export interface MessageOptions {
   model: string;
   effort: string;
   collaborationMode?: CollaborationMode;
   serviceTier?: string;
+}
+
+export interface QueuedMessage extends MessageOptions {
+  id: string;
+  draft: ComposerDraft;
+  input: Json[];
   status: "queued" | "sending" | "failed";
   error?: string;
 }
@@ -48,7 +50,6 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
   const current = useRef<Pick<NativeWorkbenchSnapshot, "revision" | "queues"> | null>(null);
   const callbacks = useRef({ project, onError });
   callbacks.current = { project, onError };
-  const pendingEnqueues = useRef(new Set<string>());
   const draftWrites = useRef(Promise.resolve());
   const orderDraftWrite = useCallback(<T>(write: () => Promise<T>) => {
     const result = draftWrites.current.then(write);
@@ -90,10 +91,7 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
     };
   }, [acceptSnapshot]);
 
-  const enqueue = async (device: string, thread: QueueThread, options: Pick<QueuedMessage, "draft" | "model" | "effort" | "collaborationMode" | "serviceTier">, draft?: DraftTransition) => {
-    const draftKey = deviceKey(device, thread.relayDraftId || thread.id);
-    if (pendingEnqueues.current.has(draftKey)) return false;
-    pendingEnqueues.current.add(draftKey);
+  const enqueue = async (device: string, thread: QueueThread, options: MessageOptions & { draft: ComposerDraft }, draft?: DraftTransition) => {
     try {
       const item: QueuedMessage = { ...options, id: crypto.randomUUID(), input: referenceInput(options.draft), status: "queued" };
       const write = () => command<NativeWorkbenchSnapshot>("queue_enqueue", { device, thread, draft, item });
@@ -102,8 +100,6 @@ export function useNativeWorkbench(project: (snapshot: NativeWorkbenchSnapshot, 
     } catch (error) {
       callbacks.current.onError(message(error));
       return false;
-    } finally {
-      pendingEnqueues.current.delete(draftKey);
     }
   };
   const remove = async (key: string, id: string, restoreDraft?: string) => {
