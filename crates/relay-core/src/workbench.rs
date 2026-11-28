@@ -52,12 +52,25 @@ pub struct Snapshot {
 }
 #[derive(Default)]
 struct Session { synced: bool, running: bool, blocked: bool, sequence: u64, epoch: u64 }
+struct ApprovalRead {
+    device: String,
+    thread_id: String,
+    updates: HashMap<String, bool>,
+}
+impl ApprovalRead {
+    fn request_id(value: &Value) -> String {
+        value.as_str().map(str::to_owned).unwrap_or_else(|| value.to_string())
+    }
+
+    fn blocks_thread(request: &Value, thread_id: &str) -> bool {
+        request["params"]["threadId"].as_str().is_none_or(|id| id == thread_id)
+    }
+}
 #[derive(Default)]
 struct State {
     snapshot: Snapshot,
     sessions: HashMap<String, Session>,
-    approval_sequence: u64,
-    approval_updates: HashMap<(String,String),(u64,Option<Value>)>,
+    approval_read: Option<ApprovalRead>,
 }
 pub struct Workbench {
     host: Arc<Host>,
@@ -303,19 +316,20 @@ impl Workbench {
             AppEvent::DeviceRemoved { id } => changed = Self::invalidate_device(&mut state, &id),
             AppEvent::Codex { device, message } => {
                 let method = message["method"].as_str().unwrap_or("");
-                if let Some(id)=message.get("id") {
-                    state.approval_sequence+=1;
-                    let sequence=state.approval_sequence;
-                    state.approval_updates.insert((device.clone(),id.as_str().map(str::to_owned).unwrap_or_else(||id.to_string())),(sequence,Some(message.clone())));
+                let read = state.approval_read.as_mut().filter(|read| read.device == device);
+                if let Some(id) = message.get("id") {
+                    if let Some(read) = read {
+                        read.updates.insert(ApprovalRead::request_id(id), ApprovalRead::blocks_thread(&message, &read.thread_id));
+                    }
                     return Ok(());
                 }
                 let params = &message["params"];
                 match method {
                     APPROVAL_RESOLVED => {
-                        state.approval_sequence += 1;
-                        let sequence = state.approval_sequence;
-                        let id = params["id"].as_str().expect("Host 发布的审批完成事件应包含 Relay 审批编号");
-                        state.approval_updates.insert((device.clone(), id.into()), (sequence, None));
+                        if let Some(read) = read {
+                            let id = params["id"].as_str().expect("Host 发布的审批完成事件应包含 Relay 审批编号");
+                            read.updates.insert(id.into(), false);
+                        }
                         for (queue_key, session) in &mut state.sessions {
                             if serde_json::from_str::<Vec<String>>(queue_key).is_ok_and(|keys| keys[0] == device) { session.blocked = false; }
                         }
@@ -382,17 +396,24 @@ impl Workbench {
             session.synced = true;
             if session.running { return Ok(()); }
         }
-        let since=self.state.lock().await.approval_sequence;
-        let pending = self.host.call(&queue.device, "relay/pending", json!({})).await?;
-        self.synchronize_events().await;
-        ensure!(pending["requests"].is_array(), "无法确认待处理审批");
-        let mut requests:HashMap<String,Value>=pending["requests"].as_array().unwrap().iter().map(|request|(request["id"].as_str().map(str::to_owned).unwrap_or_else(||request["id"].to_string()),request.clone())).collect();
+        // 调度循环串行读取待办审批，仅保留这次读取可能覆盖的事件。
+        self.state.lock().await.approval_read = Some(ApprovalRead {
+            device: queue.device.clone(), thread_id: queue.thread_id.clone(), updates: HashMap::new(),
+        });
+        let pending = self.host.call(&queue.device, "relay/pending", json!({})).await;
+        if pending.is_ok() { self.synchronize_events().await; }
+        let requests = pending.and_then(|pending| {
+            let requests = pending["requests"].as_array().ok_or_else(|| anyhow!("无法确认待处理审批"))?;
+            Ok(requests.iter().map(|request| {
+                (ApprovalRead::request_id(&request["id"]), ApprovalRead::blocks_thread(request, &queue.thread_id))
+            }).collect::<HashMap<_, _>>())
+        });
         let item = {
-            let mut state=self.state.lock().await;
-            for ((device,id),(sequence,request)) in &state.approval_updates {
-                if device==&queue.device && *sequence>since { if let Some(request)=request {requests.insert(id.clone(),request.clone());} else {requests.remove(id);} }
-            }
-            if requests.values().any(|request| request["params"]["threadId"].as_str().is_none_or(|id| id == queue.thread_id)) {
+            let mut state = self.state.lock().await;
+            let read = state.approval_read.take().expect("调度循环应持有这次审批读取记录");
+            let mut requests = requests?;
+            requests.extend(read.updates);
+            if requests.values().any(|&blocked| blocked) {
                 state.sessions.entry(queue_key).or_default().blocked=true;
                 return Ok(());
             }

@@ -209,7 +209,7 @@ async fn queue_aware_commands_apply_policy_before_the_host_call() {
 }
 
 #[derive(Clone,Copy)]
-enum Scenario { Fast, Approval, StaleApproval, Lost }
+enum Scenario { Fast, Approval, StaleApproval, InvalidApprovalSnapshot, Lost }
 struct Fixture { host:Arc<Host>, bench:Arc<Workbench>, turns:Arc<Mutex<Vec<Value>>>, controls:mpsc::Sender<Control>, cancel:CancellationToken }
 async fn fixture(scenario:Scenario)->Fixture {
     let listener=TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -249,11 +249,19 @@ async fn fixture(scenario:Scenario)->Fixture {
                 "thread/start"=>json!({"thread":{"id":"created","status":{"type":"idle"}}}),
                 "relay/pending"=>{
                     let request=json!({"id":"approval","method":"item/commandExecution/requestApproval","params":{"threadId":"thread"}});
-                    if first_pending && matches!(scenario,Scenario::Approval|Scenario::StaleApproval) {
-                        first_pending=false;
-                        let message=if matches!(scenario,Scenario::Approval){request.clone()}else{json!({"method":"relay/approvalResolved","params":{"id":"approval"}})};
-                        remote::send(&transport.outgoing,&mut send,&Control::Event{message}).await.unwrap();
-                        json!({"requests":[request]})
+                    if first_pending && matches!(scenario, Scenario::Approval | Scenario::StaleApproval | Scenario::InvalidApprovalSnapshot) {
+                        first_pending = false;
+                        let message = if matches!(scenario, Scenario::StaleApproval) {
+                            json!({"method": APPROVAL_RESOLVED, "params": {"id": "approval"}})
+                        } else {
+                            request.clone()
+                        };
+                        remote::send(&transport.outgoing, &mut send, &Control::Event { message }).await.unwrap();
+                        match scenario {
+                            Scenario::StaleApproval => json!({"requests": [request]}),
+                            Scenario::InvalidApprovalSnapshot => json!({}),
+                            _ => json!({"requests": []}),
+                        }
                     } else {json!({"requests":[]})}
                 },
                 "turn/start"=>{
@@ -287,12 +295,25 @@ async fn native_queue_drains_without_a_webview_when_completion_precedes_response
     f.cancel.cancel();f.host.shutdown().await;
 }
 #[tokio::test]
+async fn does_not_retain_approval_events_without_a_pending_read() {
+    let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+    for message in [
+        json!({"id": "approval", "method": "item/commandExecution/requestApproval"}),
+        json!({"method": APPROVAL_RESOLVED, "params": {"id": "approval"}}),
+    ] {
+        bench.observe(AppEvent::Codex { device: "peer".into(), message }).await.unwrap();
+    }
+    assert!(bench.state.lock().await.approval_read.is_none());
+}
+
+#[tokio::test]
 async fn waits_for_approval_then_continues_once() {
     let f=fixture(Scenario::Approval).await;
     f.bench.enqueue("peer".into(),json!({"id":"thread"}),item("first"),None).await.unwrap();
     until(async || f.bench.state.lock().await.sessions.get(&key("peer","thread")).is_some_and(|session|session.blocked)).await;
+    assert!(f.bench.state.lock().await.approval_read.is_none());
     assert!(f.turns.lock().await.is_empty());
-    f.controls.send(Control::Event{message:json!({"method":"relay/approvalResolved","params":{"id":"approval"}})}).await.unwrap();
+    f.controls.send(Control::Event{message:json!({"method":APPROVAL_RESOLVED,"params":{"id":"approval"}})}).await.unwrap();
     until(async || f.bench.snapshot().await.queues.is_empty()).await;
     assert_eq!(f.turns.lock().await.len(),1);
     f.cancel.cancel();f.host.shutdown().await;
@@ -305,6 +326,20 @@ async fn ignores_an_approval_snapshot_resolved_before_its_response() {
     assert_eq!(f.turns.lock().await.len(),1);
     f.cancel.cancel();f.host.shutdown().await;
 }
+#[tokio::test]
+async fn invalid_approval_snapshot_releases_the_read_and_pauses_the_queue() {
+    let f = fixture(Scenario::InvalidApprovalSnapshot).await;
+    f.bench.enqueue("peer".into(), json!({"id": "thread"}), item("first"), None).await.unwrap();
+    until(async || f.bench.snapshot().await.queues[&key("peer", "thread")].paused.is_some()).await;
+    let state = f.bench.state.lock().await;
+    assert!(state.approval_read.is_none());
+    assert_eq!(state.snapshot.queues[&key("peer", "thread")].paused.as_deref(), Some("无法确认待处理审批"));
+    drop(state);
+    assert!(f.turns.lock().await.is_empty());
+    f.cancel.cancel();
+    f.host.shutdown().await;
+}
+
 #[tokio::test]
 async fn migrates_a_new_thread_and_its_entire_queue() {
     let f=fixture(Scenario::Fast).await;
