@@ -371,7 +371,7 @@ export default function App() {
         state.load = () => call(scope.device, "account/rateLimits/read");
       }
       if (kind === "mcp") state.load = () => readMcpCatalog(scope.device, persisted ? scope.id : undefined);
-      if (kind === "goal") state.load = () => call(scope.device, "thread/goal/get", { threadId: scope.id });
+      if (kind === "goal") state.load = () => workbench.loadGoal(scope.device, state.threadId);
       setCommandDialog(state); consume();
     } catch (error) { setError(message(error)); }
   };

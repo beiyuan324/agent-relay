@@ -285,6 +285,21 @@ it("discards an unfinished skill lookup when the composer changes", async () => 
   expect(composer().value).toBe(command);
 });
 
+it("shares a pending goal read between the composer and the goal dialog", async () => {
+  let finish!: (result: Json) => void;
+  const pending = new Promise<Json>(resolve => { finish = resolve; });
+  const original = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => args[1] === "thread/goal/get" ? pending : original(...args));
+  await openFirstThread();
+  await enqueueDraft("/goal");
+  const dialog = screen.getByRole("dialog", { name: "目标" });
+  expect(rpc.mock.calls.filter(([, method]) => method === "thread/goal/get")).toEqual([["local", "thread/goal/get", { threadId: "first" }]]);
+
+  await act(async () => { finish({ goal: { objective: "从执行端读取的目标", status: "active", tokenBudget: 100 } }); });
+  expect(screen.getByText("从执行端读取的目标", { selector: ".composer-goal small" })).toBeTruthy();
+  expect(within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "持续目标" }).value).toBe("从执行端读取的目标");
+});
+
 it("keeps the submitted plan mode with its source thread after navigation", async () => {
   const finish = deferEnqueue();
   await openFirstThread();

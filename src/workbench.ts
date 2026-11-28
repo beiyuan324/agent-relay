@@ -64,6 +64,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const commandLocks = useRef<Record<string, string>>({});
   const commandTokens = useRef<Record<string, string>>({});
   const goalVersions = useRef<Record<string, number>>({});
+  const goalReads = useRef(new Map<string, { session: Session; version: number; promise: Promise<Json> }>());
   const updateCommand = useCallback((key: string, label?: string) => {
     if (!label && !commandLocks.current[key]) return;
     if (label) commandLocks.current[key] = label;
@@ -117,6 +118,31 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       updateSessions(next => { for (const key of keys) next.delete(key); });
     },
   });
+
+  const setGoal = useCallback((key: string, goal: Json | null) => {
+    setCache(previous => previous[key] ? { ...previous, [key]: { ...previous[key], goal } } : previous);
+  }, [setCache]);
+
+  const loadGoal = useCallback(async (target: string, id: string): Promise<Json> => {
+    const key = keyOf(target, id);
+    const session = currentSessions.current.get(key);
+    if (!session?.ready) throw new Error("请先接续会话再读取目标");
+    const version = goalVersions.current[key] ?? 0;
+    const pending = goalReads.current.get(key);
+    if (pending?.session === session && pending.version === version) return pending.promise;
+
+    const promise: Promise<Json> = call(target, "thread/goal/get", { threadId: id }).then(result => {
+      if (currentSessions.current.get(key) !== session) throw new Error("会话状态已变化，请重新打开目标");
+      if (version !== (goalVersions.current[key] ?? 0)) return { goal: readCache(key)?.goal ?? null };
+      const goal = result.goal ?? null;
+      setGoal(key, goal);
+      return { goal };
+    }).finally(() => {
+      if (goalReads.current.get(key)?.promise === promise) goalReads.current.delete(key);
+    });
+    goalReads.current.set(key, { session, version, promise });
+    return promise;
+  }, [readCache, setGoal]);
 
   useEffect(() => {
     const reachable = availableDevices || new Set(available ? [device] : []);
@@ -389,7 +415,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!id) return;
     const key = keyOf(target, id);
     if (value.method === "turn/completed" || value.method === "thread/closed") updateCommand(key);
-    if (value.method === "thread/goal/updated" || value.method === "thread/goal/cleared") goalVersions.current[key] = (goalVersions.current[key] || 0) + 1;
+    if (value.method === "thread/goal/updated" || value.method === "thread/goal/cleared") {
+      goalVersions.current[key] = (goalVersions.current[key] ?? 0) + 1;
+      setGoal(key, value.method === "thread/goal/cleared" ? null : p.goal);
+      return;
+    }
     if (value.method === "thread/name/updated" && target === active.current.device) {
       setThreads(previous => previous.map(thread => thread.id === id ? { ...thread, name: p.threadName ?? p.name } : thread));
       setArchivedThreads(previous => previous.map(thread => thread.id === id ? { ...thread, name: p.threadName ?? p.name } : thread));
@@ -426,7 +456,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, updateApproval, updateCommand, updateSessions]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, setGoal, updateApproval, updateCommand, updateSessions]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -570,7 +600,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const operation = crypto.randomUUID();
     commandTokens.current[key] = operation;
     updateCommand(key, label);
-    const goalVersion = goalVersions.current[key] || 0;
+    const goalVersion = goalVersions.current[key] ?? 0;
     const generation = processEpoch.current[target] || 0;
     const startedSequence = sequence.current;
     try {
@@ -590,7 +620,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setCache(previous => ({ ...previous, [key]: { ...previous[key], name: params.name } }));
         if (active.current.device === target) setThreads(previous => previous.map(thread => thread.id === id ? { ...thread, name: params.name } : thread));
       }
-      if ((method === "thread/goal/set" || method === "thread/goal/clear") && goalVersion === (goalVersions.current[key] || 0)) setCache(previous => ({ ...previous, [key]: { ...previous[key], goal: result.goal || null } }));
+      if ((method === "thread/goal/set" || method === "thread/goal/clear") && goalVersion === (goalVersions.current[key] ?? 0)) {
+        goalVersions.current[key] = goalVersion + 1;
+        setGoal(key, method === "thread/goal/clear" ? null : result.goal ?? null);
+      }
       if (startsWork && result.turn?.id && (!liveTurns.current[key] || liveTurns.current[key].sequence <= startedSequence)) {
         liveTurns.current[key] = { status: result.turn.status || "inProgress", sequence: startedSequence };
         setCache(previous => {
@@ -634,13 +667,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const ready = available && !!session?.ready;
   useEffect(() => {
     if (!ready || !selected || thread?.relayDraft || thread?.relayHistoryPending) return;
-    let stopped = false;
-    const key = keyOf(device, selected), version = goalVersions.current[key] || 0;
-    void call(device, "thread/goal/get", { threadId: selected }).then(result => {
-      if (!stopped && version === (goalVersions.current[key] || 0)) setCache(previous => !previous[key] ? previous : ({ ...previous, [key]: { ...previous[key], goal: result.goal || null } }));
-    }).catch(() => { /* Older Codex hosts do not expose goal mode. */ });
-    return () => { stopped = true; };
-  }, [device, selected, ready, thread?.relayDraft, thread?.relayHistoryPending, setCache]);
+    void loadGoal(device, selected).catch(() => { /* Older Codex hosts do not expose goal mode. */ });
+  }, [device, selected, ready, session, thread?.relayDraft, thread?.relayHistoryPending, loadGoal]);
   const activeTurn = [...(thread?.turns || [])].reverse().find((turn: Json) => turn.status === "inProgress");
   const stop = async () => {
     if (!selected || !available || !currentSessions.current.get(keyOf(device, selected))?.ready || !activeTurn?.id) return;
@@ -694,7 +722,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     modelChoice: choice?.modelChoice, serviceTier: choice?.serviceTier ?? undefined,
     commandBusy: selectedKey ? commandState[selectedKey] : undefined,
     ready, resumeError: session?.resumeError, historyError: session?.historyError,
-    open, event, create, send, stop, resolve, older, restoredDrafts, saveDraft,
+    open, event, create, send, stop, resolve, older, loadGoal, restoredDrafts, saveDraft,
     refresh: () => {
       const target = active.current.device;
       refreshTargets.current.add(target);

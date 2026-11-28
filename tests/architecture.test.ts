@@ -97,11 +97,12 @@ it("claims Android launch targets only from the resume adapter", () => {
   expect(crossings).toEqual([]);
 });
 
-it("keeps catalog and pagination RPC in their adapters", () => {
+it("keeps catalog, pagination, and goal reads in their owners", () => {
   const owners = new Map([
     ["relay/projects", "project-catalog.ts"], ["thread/list", "thread-list.ts"], ["skills/list", "skill-catalog.ts"],
     ["thread/turns/list", "thread-history.ts"],
     ["model/list", "executor-catalog.ts"], ["app/list", "executor-catalog.ts"], ["mcpServerStatus/list", "executor-catalog.ts"],
+    ["thread/goal/get", "workbench.ts"],
   ]);
   const crossings: string[] = [];
   for (const [file, source] of modules) {

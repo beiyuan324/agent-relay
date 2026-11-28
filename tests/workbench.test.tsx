@@ -225,6 +225,64 @@ it("ignores pending snapshots from an exited process", async () => {
   });
   expect(result.current.requests).toEqual([]);
 });
+it("keeps a successful goal change ahead of an earlier read without a notification", async () => {
+  const oldRead = deferred(), original = rpc.getMockImplementation()!;
+  const goal = { objective: "新目标", status: "active" };
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "thread/goal/get") return oldRead.promise;
+    if (args[1] === "thread/goal/set") return { goal };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  await act(async () => { await result.current.runCommand("thread/goal/set", goal); });
+  expect(result.current.thread?.goal).toEqual(goal);
+
+  await act(async () => { oldRead.resolve({ goal: null }); });
+  expect(result.current.thread?.goal).toEqual(goal);
+});
+
+it("gives a goal notification priority over an in-flight change and read", async () => {
+  const oldRead = deferred(), oldWrite = deferred(), original = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "thread/goal/get") return oldRead.promise;
+    if (args[1] === "thread/goal/set") return oldWrite.promise;
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  const read = result.current.loadGoal("local", "thread");
+  const oldGoal = { objective: "旧目标", status: "active" };
+  let write!: Promise<Json>;
+  act(() => { write = result.current.runCommand("thread/goal/set", oldGoal); });
+  act(() => { result.current.event(event("thread/goal/cleared", { threadId: "thread" })); });
+  await act(async () => {
+    oldWrite.resolve({ goal: oldGoal });
+    oldRead.resolve({ goal: oldGoal });
+    await write;
+    expect(await read).toEqual({ goal: null });
+  });
+  expect(result.current.thread?.goal).toBeNull();
+});
+
+it("replaces a pending goal read when the same thread is reopened", async () => {
+  const oldRead = deferred(), newRead = deferred(), original = rpc.getMockImplementation()!;
+  const readGoal = vi.fn().mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);
+  rpc.mockImplementation(async (...args) => args[1] === "thread/goal/get" ? readGoal() : original(...args));
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  await act(async () => { await result.current.open("thread"); });
+  expect(readGoal).toHaveBeenCalledTimes(2);
+
+  const goal = { objective: "重新接续后的目标" };
+  await act(async () => { newRead.resolve({ goal }); });
+  await act(async () => { oldRead.resolve({ goal: { objective: "已失效的目标" } }); });
+  expect(result.current.thread?.goal).toEqual(goal);
+});
+
 it("batches streamed deltas in receive order", async () => {
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();

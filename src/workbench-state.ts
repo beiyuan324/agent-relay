@@ -49,8 +49,6 @@ export function applyEvent(previous: Json, event: Json, receivedAt = Date.now())
   const next: Json = { ...previous, turns: [...(previous.turns || [])] };
   if (method === "thread/started" && p.thread) return { ...next, ...p.thread };
   if (method === "thread/name/updated") { next.name = p.threadName ?? p.name; return next; }
-  if (method === "thread/goal/updated") { next.goal = p.goal; return next; }
-  if (method === "thread/goal/cleared") { next.goal = null; return next; }
   if (method === "thread/status/changed") { next.status = p.status; return next; }
   if (method === "thread/tokenUsage/updated") {
     next.tokenUsage = p.tokenUsage;
