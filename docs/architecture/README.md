@@ -33,7 +33,7 @@ flowchart LR
 | Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
 | 配对与凭据 | `src-tauri/src/pairing.rs` 负责配对命令、恢复、保存顺序和失败回滚 | `pairing/credentials.rs` 是系统凭据入口。协议与在线设备由 `relay-core` 管理。 |
 | 工作区内核 | `workbench::Workbench` 接收队列和草稿命令，发布带 revision 的快照 | 依赖 `Host` 发布位置对齐已处理的事件和请求结果。负责顺序、确认、暂停、持久化和草稿会话迁移。 |
-| 设备连接 | `host::Host` 管理设备、共享、请求、连接生命周期 | `relay.rs` 处理邀请和本机连接地址。`remote.rs`、`crypto.rs`、`net.rs` 实现加密控制协议和传输，`tunnel.rs` 翻译 Worker 帧。`model.rs` 定义设备及控制协议数据。远端与本机的应答登记及清理由内部 `pending` 管理。 |
+| 设备连接 | `host::Host` 管理设备、共享、请求、连接生命周期与重试 | `relay.rs` 处理邀请和本机连接地址。`remote.rs`、`crypto.rs`、`net.rs` 实现加密控制协议和传输，`tunnel.rs` 翻译 Worker 帧和关闭原因。`model.rs` 定义设备及控制协议数据。远端与本机的应答登记及清理由内部 `pending` 管理。 |
 | 本机执行 | `codex::Codex` 负责 app-server 生命周期及 Relay 支持的调用 | `approvals.rs` 校验审批载荷，`projects.rs`／`prompts.rs` 读取桌面状态和自定义提示词，`discovery.rs` 查找安装及命令路径。编译功能 `local-executor` 将这条链限制在支持本机执行的构建。 |
 | Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`mobile::initialize_runtime` 装配共享的 Rust 运行时。`RelayService`／`RelayNative` 管理后台、通知和系统权限。`PairingCredentials` 管理 Keystore 和密文偏好。`AndroidUpdates` 管理 APK 下载和安装 | 回前台时从 `Host` 的配对状态判断是否请求后台连接，Kotlin 主线程读取后台开关并启动服务。WebView 通过许可清单调用 Android 系统操作。 |
 | Workers | `workers/relay/src/index.ts` 的 `fetch` 路由、`RelayRoom` 负责隧道注册、转发和排队 | Durable Object 的 WebSocket attachment、storage 和 alarm 支持休眠恢复。隧道帧由 `tunnel.rs` 消费，端到端身份验证由客户端完成。 |

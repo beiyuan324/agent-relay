@@ -24,6 +24,28 @@ struct Peer {
     session_lock: Mutex<()>,
     connection: RwLock<Option<Arc<Connection>>>,
 }
+enum Reconnect {
+    Backoff,
+    ResetBackoff,
+    Stop,
+}
+
+impl Reconnect {
+    const INITIAL_DELAY_SECS: u64 = 1;
+    const MAX_DELAY_SECS: u64 = 30;
+
+    fn delay(self, backoff: &mut u64) -> Option<Duration> {
+        match self {
+            Self::Backoff => {}
+            Self::ResetBackoff => *backoff = Self::INITIAL_DELAY_SECS,
+            Self::Stop => return None,
+        }
+        let delay = Duration::from_secs(*backoff);
+        *backoff = (*backoff * 2).min(Self::MAX_DELAY_SECS);
+        Some(delay)
+    }
+}
+
 #[derive(Default)]
 struct Publication {
     position: u64,
@@ -146,77 +168,78 @@ impl Host {
             previous.cancel.cancel();
         }
         self.publish_device(&view, true);
-        if has_credentials {
-            if initiator {
-                tokio::spawn(self.clone().client_loop(peer));
-            } else if relayed {
-                tokio::spawn(self.clone().agent_loop(peer));
-            }
+        if has_credentials && (initiator || relayed) {
+            tokio::spawn(self.clone().connect_peer(peer));
         }
     }
-    async fn client_loop(self:Arc<Self>,peer:Arc<Peer>) {
-        let mut backoff=1;
-        loop {
-            if peer.cancel.is_cancelled(){break;}
-            let resumed=self.network.notified();
+    async fn connect_peer(self: Arc<Self>, peer: Arc<Peer>) {
+        let mut backoff = Reconnect::INITIAL_DELAY_SECS;
+        while !peer.cancel.is_cancelled() {
+            let resumed = self.network.notified();
             tokio::pin!(resumed);
             resumed.as_mut().enable();
             if !self.active.load(Ordering::Acquire) {
-                tokio::select! { _=peer.cancel.cancelled()=>break, _=&mut resumed=>{} }
+                tokio::select! { _ = peer.cancel.cancelled() => break, _ = &mut resumed => {} }
                 continue;
             }
-            self.update(&peer,"connecting",None).await;
-            let config=peer.config.read().await.clone();
-            let result:Result<Transport>=async {
-                let mut url=net::endpoint(&config.endpoint,config.mode==ConnectionMode::Relay)?;
-                url.set_path(&net::client_path(&crypto::routing_token(&peer.code)?));
-                net::connect(url,peer.cancel.child_token()).await
-            }.await;
-            match result {
-                Ok(transport)=>{backoff=1;self.clone().session(peer.clone(),transport,true).await;}
-                Err(error)=>self.update(&peer,"offline",Some(error.to_string())).await,
-            }
-            tokio::select!{_=peer.cancel.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(backoff))=>{}}
-            backoff=(backoff*2).min(30);
-        }
-    }
-    async fn agent_loop(self:Arc<Self>,peer:Arc<Peer>) {
-        let mut backoff=1;
-        loop {
-            if peer.cancel.is_cancelled(){break;}
-            let resumed=self.network.notified();
-            tokio::pin!(resumed);
-            resumed.as_mut().enable();
-            if !self.active.load(Ordering::Acquire) {
-                tokio::select! { _=peer.cancel.cancelled()=>break, _=&mut resumed=>{} }
-                continue;
-            }
-            self.update(&peer,"connecting",None).await;
-            let config=peer.config.read().await.clone();
-            let name=self.settings.read().await.identity.name.clone();
-            let (incoming,mut rx)=mpsc::channel::<Transport>(4);
-            let host=self.clone();let session_peer=peer.clone();
-            let accept=tokio::spawn(async move {while let Some(transport)=rx.recv().await {let host=host.clone();let peer=session_peer.clone();tokio::spawn(async move{host.session(peer,transport,false).await;});}});
-            let mut registered=false;
-            let result={
-                let ready=async {registered=true;self.update(&peer,"waiting",None).await;};
-                let register=tunnel::register(&config.endpoint,&peer.code,&name,incoming,ready,peer.cancel.child_token());
-                tokio::pin!(register);
-                tokio::select! {
-                    _=peer.cancel.cancelled()=>{accept.abort();return;},
-                    result=&mut register=>result,
-                    _=self.network.notified()=>Err(anyhow!("网络连接状态已变化")),
-                }
+            self.update(&peer, "connecting", None).await;
+            let config = peer.config.read().await.clone();
+            let next = match config.role {
+                Role::Initiator => self.connect_to_peer(&peer, &config).await,
+                Role::Responder => self.register_tunnels(&peer, &config.endpoint).await,
             };
-            accept.abort();
-            if peer.cancel.is_cancelled(){break;}
-            if result.as_ref().is_err_and(|e|e.to_string()=="replaced") {self.update(&peer,"replaced",Some("此配对已被另一实例注册，请手动重新连接".into())).await;break;}
-            if registered{backoff=1;}
-            let message=result.err().map(|error|error.to_string()).unwrap_or_else(||"中继连接已断开，正在等待重连".into());
-            self.update(&peer,"offline",Some(message)).await;
-            tokio::select!{_=peer.cancel.cancelled()=>break,_=tokio::time::sleep(Duration::from_secs(backoff))=>{}}
-            backoff=(backoff*2).min(30);
+            let Some(delay) = next.delay(&mut backoff) else { break };
+            tokio::select! {
+                _ = peer.cancel.cancelled() => break,
+                _ = tokio::time::sleep(delay) => {},
+            }
         }
+    }
+    async fn connect_to_peer(self: &Arc<Self>, peer: &Arc<Peer>, config: &PairConfig) -> Reconnect {
+        let transport: Result<Transport> = async {
+            let mut url = net::endpoint(&config.endpoint, config.mode == ConnectionMode::Relay)?;
+            url.set_path(&net::client_path(&crypto::routing_token(&peer.code)?));
+            net::connect(url, peer.cancel.child_token()).await
+        }.await;
+        match transport {
+            Ok(transport) => {
+                self.clone().session(peer.clone(), transport, true).await;
+                Reconnect::ResetBackoff
+            }
+            Err(error) => {
+                self.update(peer, "offline", Some(error.to_string())).await;
+                Reconnect::Backoff
+            }
+        }
+    }
+    async fn register_tunnels(self: &Arc<Self>, peer: &Arc<Peer>, endpoint: &str) -> Reconnect {
+        let name = self.settings.read().await.identity.name.clone();
+        let (incoming, mut tunnels) = mpsc::channel::<Transport>(4);
+        let host = self.clone();
+        let session_peer = peer.clone();
+        let accept = tokio::spawn(async move {
+            while let Some(transport) = tunnels.recv().await {
+                tokio::spawn(host.clone().session(session_peer.clone(), transport, false));
+            }
+        });
+        let mut registered = false;
+        let result = {
+            let ready = async { registered = true; self.update(peer, "waiting", None).await; };
+            tokio::select! {
+                _ = peer.cancel.cancelled() => Ok(()),
+                result = tunnel::register(endpoint, &peer.code, &name, incoming, ready, peer.cancel.child_token()) => result,
+                _ = self.network.notified() => Err(anyhow!("网络连接状态已变化")),
+            }
+        };
+        accept.abort();
+        if peer.cancel.is_cancelled() { return Reconnect::Stop; }
+        if result.as_ref().is_err_and(|error| error.is::<tunnel::RegistrationReplaced>()) {
+            self.update(peer, "replaced", Some("此配对已被另一实例注册，请手动重新连接".into())).await;
+            return Reconnect::Stop;
+        }
+        let message = result.err().map(|error| error.to_string()).unwrap_or_else(|| "中继连接已断开，正在等待重连".into());
+        self.update(peer, "offline", Some(message)).await;
+        if registered { Reconnect::ResetBackoff } else { Reconnect::Backoff }
     }
     // 发布外部可见的状态或事件前持有设备表读锁，与移除及替换保持同一顺序。
     fn is_current_peer(peers: &HashMap<String, Arc<Peer>>, id: &str, peer: &Arc<Peer>) -> bool {
@@ -536,6 +559,17 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reconnect_delay_is_bounded_and_resets_after_a_successful_attempt() {
+        let mut backoff = Reconnect::INITIAL_DELAY_SECS;
+        for seconds in [1, 2, 4, 8, 16, 30, 30] {
+            assert_eq!(Reconnect::Backoff.delay(&mut backoff), Some(Duration::from_secs(seconds)));
+        }
+        assert_eq!(Reconnect::ResetBackoff.delay(&mut backoff), Some(Duration::from_secs(1)));
+        assert_eq!(Reconnect::Backoff.delay(&mut backoff), Some(Duration::from_secs(2)));
+        assert_eq!(Reconnect::Stop.delay(&mut backoff), None);
+    }
 
     #[test]
     fn codex_events_are_received_in_sequence_order() {

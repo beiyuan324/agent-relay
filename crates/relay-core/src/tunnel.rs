@@ -8,6 +8,18 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 enum Out { Frame(String,Wire), Closed(String) }
+
+#[derive(Debug)]
+pub(crate) struct RegistrationReplaced;
+
+impl std::fmt::Display for RegistrationReplaced {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("replaced")
+    }
+}
+
+impl std::error::Error for RegistrationReplaced {}
+
 pub async fn register(endpoint: &str, code: &str, name: &str, incoming: mpsc::Sender<Transport>, registered: impl std::future::Future<Output = ()>, cancel: CancellationToken) -> Result<()> {
     let mut url = net::endpoint(endpoint,true)?;
     let token_hash = crypto::token_hash(code)?;
@@ -20,7 +32,7 @@ pub async fn register(endpoint: &str, code: &str, name: &str, incoming: mpsc::Se
     let mut transport = net::bridge(socket, stop.clone());
     net::send_json(&transport.outgoing, &json!({"t":"register","tokenHash":token_hash,"name":name})).await?;
     let first = tokio::time::timeout(Duration::from_secs(15),transport.incoming.recv()).await.map_err(|_|anyhow!("中继注册确认超时"))?;
-    if matches!(first, Some(Wire::Close(4000))) { bail!("replaced"); }
+    if matches!(first, Some(Wire::Close(4000))) { return Err(RegistrationReplaced.into()); }
     ensure!(matches!(first,Some(Wire::Text(ref s)) if serde_json::from_str::<Value>(s).is_ok_and(|v|v["t"]=="registered")), "中继未确认注册");
     registered.await;
     let (commands, mut command_rx) = mpsc::channel::<Out>(64);
@@ -42,7 +54,7 @@ pub async fn register(endpoint: &str, code: &str, name: &str, incoming: mpsc::Se
                 message = transport.incoming.recv() => {
                     let message = match message {
                         Some(Wire::Text(s)) => s,
-                        Some(Wire::Close(4000)) => bail!("replaced"),
+                        Some(Wire::Close(4000)) => return Err(RegistrationReplaced.into()),
                         _ => bail!("中继连接已中断"),
                     };
                     let frame: Value = serde_json::from_str(&message)?;
@@ -158,6 +170,8 @@ mod tests {
             }
         };
         let (result, ()) = timeout(Duration::from_secs(5), async { tokio::join!(agent, worker) }).await.unwrap();
-        assert_eq!(result.unwrap_err().to_string(), "replaced");
+        let error = result.unwrap_err();
+        assert!(error.is::<RegistrationReplaced>());
+        assert_eq!(error.to_string(), "replaced");
     }
 }
