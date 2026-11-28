@@ -283,6 +283,58 @@ it("replaces a pending goal read when the same thread is reopened", async () => 
   expect(result.current.thread?.goal).toEqual(goal);
 });
 
+it.each(["turn", "refresh"])("keeps a rename locked until its own reply (%s)", async interruption => {
+  const reply = deferred(), original = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "thread/name/set") return reply.promise;
+    if (args[1] === "thread/turns/list") return { data: [{ id: "unrelated", status: "completed" }] };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  let rename!: Promise<Json>;
+  act(() => { rename = result.current.runCommand("thread/name/set", { name: "新名称" }); });
+  expect(result.current.commandBusy).toBeTruthy();
+
+  await act(async () => {
+    if (interruption === "turn") result.current.event(event("turn/completed", { threadId: "thread", turn: { id: "unrelated", status: "completed" } }));
+    else result.current.refresh();
+  });
+  expect(result.current.commandBusy).toBeTruthy();
+  await expect(result.current.runCommand("thread/name/set", { name: "重复改名" })).rejects.toThrow("正在执行命令");
+
+  await act(async () => { reply.resolve({}); await rename; });
+  expect(result.current.commandBusy).toBeUndefined();
+  expect(result.current.thread?.name).toBe("新名称");
+  expect(rpc.mock.calls.filter(([, method]) => method === "thread/name/set")).toHaveLength(1);
+});
+
+it.each([false, true])("releases the compaction lock when its turn completes (before reply: %s)", async completionBeforeReply => {
+  const reply = deferred(), original = rpc.getMockImplementation()!;
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "thread/compact/start") return reply.promise;
+    if (args[1] === "thread/turns/list") return { data: [] };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  let compact!: Promise<Json>;
+  act(() => { compact = result.current.runCommand("thread/compact/start"); });
+  await act(async () => { result.current.refresh(); });
+  expect(result.current.commandBusy).toBe("正在压缩上下文…");
+
+  const complete = () => result.current.event(event("turn/completed", { threadId: "thread", turn: { id: "compact", status: "completed" } }));
+  if (completionBeforeReply) act(complete);
+  await act(async () => { reply.resolve({}); await compact; });
+  if (!completionBeforeReply) {
+    expect(result.current.commandBusy).toBe("正在压缩上下文…");
+    act(complete);
+  }
+  expect(result.current.commandBusy).toBeUndefined();
+});
+
 it("batches streamed deltas in receive order", async () => {
   const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
   await settle();

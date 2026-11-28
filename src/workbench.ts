@@ -21,6 +21,7 @@ interface ComposerOptions {
 }
 
 type Session = { ready: boolean; resumeError?: string; historyError?: string };
+type CommandLock = { label: string; phase: "reply" | "startingTurn" | "runningTurn" };
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
   const [archiveExpanded, setArchiveExpanded] = useState(false);
@@ -60,16 +61,17 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const [models, setModels] = useState<Json[]>([]);
   const [environment, setEnvironment] = useState<Json | null>(null);
   const [permissions, setPermissions] = useState<Json | null>(null);
-  const [commandState, setCommandState] = useState<Record<string, string>>({});
-  const commandLocks = useRef<Record<string, string>>({});
-  const commandTokens = useRef<Record<string, string>>({});
+  const [commandState, setCommandState] = useState<Record<string, CommandLock>>({});
+  const commandLocks = useRef(commandState);
   const goalVersions = useRef<Record<string, number>>({});
   const goalReads = useRef(new Map<string, { session: Session; version: number; promise: Promise<Json> }>());
-  const updateCommand = useCallback((key: string, label?: string) => {
-    if (!label && !commandLocks.current[key]) return;
-    if (label) commandLocks.current[key] = label;
-    else { delete commandLocks.current[key]; delete commandTokens.current[key]; }
-    setCommandState({ ...commandLocks.current });
+  const updateCommand = useCallback((key: string, lock?: CommandLock) => {
+    if (!lock && !commandLocks.current[key]) return;
+    const next = { ...commandLocks.current };
+    if (lock) next[key] = lock;
+    else delete next[key];
+    commandLocks.current = next;
+    setCommandState(next);
   }, []);
   const [requests, setRequests] = useState<Record<string, Json[]>>({});
   const [search, setSearch] = useState("");
@@ -235,6 +237,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const previous = readCache(key);
     const preserveHistory = !!options.preserveHistory && !!previous;
     const retainedTurns: Json[] = preserveHistory ? previous.turns || [] : [];
+    const commandAtOpen = commandLocks.current[key];
     const epoch = ++openEpoch.current;
     const current = () => epoch === openEpoch.current && target === active.current.device && active.current.available;
     const startedAt = checkpoint();
@@ -286,7 +289,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (history?.kind === "full") thread = history.thread;
       else if (history?.kind === "paged") thread = { ...thread, turns: history.turns };
       const latest = (thread.turns || []).at(-1);
-      if (thread.status?.type !== "active" && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress")) updateCommand(key);
+      if (commandAtOpen?.phase === "runningTurn" && commandLocks.current[key] === commandAtOpen
+        && !historyError && thread.status?.type !== "active" && liveTurns.current[key]?.status !== "inProgress"
+        && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress")) updateCommand(key);
       if (historyError) pauseQueue(key, "会话历史未同步完整，请重新读取后继续队列");
       else if (latest && ["failed", "interrupted"].includes(latest.status)) pauseQueue(key, "上个回合未正常完成，队列已暂停");
       flushEvents();
@@ -414,7 +419,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const id = p.threadId || p.thread?.id;
     if (!id) return;
     const key = keyOf(target, id);
-    if (value.method === "turn/completed" || value.method === "thread/closed") updateCommand(key);
+    const command = commandLocks.current[key];
+    if (value.method === "thread/closed" || (value.method === "turn/completed" && command && command.phase !== "reply")) updateCommand(key);
     if (value.method === "thread/goal/updated" || value.method === "thread/goal/cleared") {
       goalVersions.current[key] = (goalVersions.current[key] ?? 0) + 1;
       setGoal(key, value.method === "thread/goal/cleared" ? null : p.goal);
@@ -465,7 +471,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (archiveBusy[key]) return "正在更新归档状态";
     if (newThreads.current[key]?.relayHistoryPending === true) return "发送首条消息后可归档";
     if (selected === thread.id && opening) return "正在读取会话";
-    if (commandLocks.current[key]) return commandLocks.current[key];
+    if (commandLocks.current[key]) return commandLocks.current[key].label;
     const queue = getQueues()[key];
     if (queue?.items.some(item => item.status === "sending")) return "正在发送消息";
     if (queue?.items.length) return "请先处理此会话的待发消息";
@@ -565,7 +571,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!id || !available || !draft.text.trim()) return false;
     const key = keyOf(target, id);
     if (!currentSessions.current.get(key)?.ready || archiveFlags.current[key] === true || archiveMutations.current.has(key)) return false;
-    if (commandLocks.current[key]) { onErrorRef.current(commandLocks.current[key]); return false; }
+    if (commandLocks.current[key]) { onErrorRef.current(commandLocks.current[key].label); return false; }
     if (options.collaborationMode && !options.model) { onErrorRef.current("请选择模型后再使用协作模式"); return false; }
     const source = readCache(key);
     if (!source) return false;
@@ -592,14 +598,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!id || current.device !== target || current.selected !== id || !current.available || !currentSessions.current.get(keyOf(target, id))?.ready) throw new Error("会话或设备已变化，请重新打开命令");
     const key = keyOf(target, id), thread = readCache(key);
     if (!thread || thread.relayDraft || thread.relayArchived) throw new Error("发送首条消息并接续会话后可执行此命令");
-    if (commandLocks.current[key]) throw new Error(commandLocks.current[key]);
+    if (commandLocks.current[key]) throw new Error(commandLocks.current[key].label);
     const startsWork = method === "thread/compact/start" || method === "review/start";
     if ((startsWork || method === "thread/fork") && (getQueues()[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
     if (startsWork && (requests[target] || []).some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
-    const operation = crypto.randomUUID();
-    commandTokens.current[key] = operation;
-    updateCommand(key, label);
+    const operation: CommandLock = { label, phase: startsWork ? "startingTurn" : "reply" };
+    updateCommand(key, operation);
     const goalVersion = goalVersions.current[key] ?? 0;
     const generation = processEpoch.current[target] || 0;
     const startedSequence = sequence.current;
@@ -631,13 +636,14 @@ export function useWorkbench(device: string, available: boolean, onError: (error
           return { ...previous, [key]: { ...thread, turns: [...(thread.turns || []), result.turn] } };
         });
       }
+      if (startsWork && commandLocks.current[key] === operation) updateCommand(key, { label, phase: "runningTurn" });
       return result;
     } catch (error) {
-      if (commandTokens.current[key] === operation) updateCommand(key);
+      if (commandLocks.current[key] === operation) updateCommand(key);
       if (startsWork) pauseQueue(key, "命令结果尚未确认，请重新读取会话后继续队列");
       throw new Error(message(error) + "；若执行电脑的 Codex 版本不支持此命令，请先升级。");
     } finally {
-      if (!startsWork && commandTokens.current[key] === operation) updateCommand(key);
+      if (!startsWork && commandLocks.current[key] === operation) updateCommand(key);
     }
   };
   const selectedKey = selected ? keyOf(device, selected) : null;
@@ -720,7 +726,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     chooseComposerOptions: (options: ComposerOptions) => { if (selected) chooseComposerOptions(draftKey, options); },
     collaborationMode, mode: collaborationMode ?? "default",
     modelChoice: choice?.modelChoice, serviceTier: choice?.serviceTier ?? undefined,
-    commandBusy: selectedKey ? commandState[selectedKey] : undefined,
+    commandBusy: selectedKey ? commandState[selectedKey]?.label : undefined,
     ready, resumeError: session?.resumeError, historyError: session?.historyError,
     open, event, create, send, stop, resolve, older, loadGoal, restoredDrafts, saveDraft,
     refresh: () => {
