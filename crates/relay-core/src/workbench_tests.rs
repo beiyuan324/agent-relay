@@ -442,6 +442,39 @@ async fn a_failed_dispatch_follows_its_queue_to_the_created_thread() {
 }
 
 #[tokio::test]
+async fn queue_commands_using_the_draft_key_follow_the_migrated_queue() {
+    let f = fixture(Scenario::ClosedAfterMigration).await;
+    let draft_key = key("peer", "draft");
+    let created_key = key("peer", "created");
+    let other_key = key("other", "created");
+    let thread = json!({"id": "draft", "relayDraft": true, "relayDraftId": "draft", "cwd": "/project"});
+    f.bench.enqueue("other".into(), json!({"id": "created"}), item("second"), None).await.unwrap();
+    f.bench.enqueue("peer".into(), thread.clone(), item("first"), None).await.unwrap();
+    until(async || f.bench.snapshot().await.queues.get(&created_key).is_some_and(|queue| queue.items[0].status == "failed")).await;
+    f.bench.enqueue("peer".into(), thread, item("second"), None).await.unwrap();
+
+    let archive = f.bench.call("peer", "thread/archive", json!({"threadId": "draft"})).await.unwrap_err();
+    assert_eq!(archive.to_string(), "请先处理待发消息后执行此操作");
+    let restored = f.bench.remove(&draft_key, "second", Some(draft_key.clone())).await.unwrap();
+    assert_eq!(restored.id, "second");
+    f.bench.pause(&draft_key, "先核对已发送消息".into()).await.unwrap();
+    let snapshot = f.bench.snapshot().await;
+    assert_eq!(snapshot.drafts[&draft_key], restored.draft);
+    assert!(!snapshot.queues.contains_key(&draft_key));
+    assert_eq!(snapshot.queues[&created_key].paused.as_deref(), Some("先核对已发送消息"));
+    assert_eq!(snapshot.queues[&other_key].items[0].id, "second");
+    assert!(snapshot.queues[&other_key].paused.is_none());
+
+    f.bench.resume(&draft_key, None).await.unwrap();
+    let snapshot = f.bench.snapshot().await;
+    assert!(snapshot.queues[&created_key].paused.is_none());
+    assert_eq!(snapshot.queues[&created_key].items[0].status, "failed");
+    assert_eq!(f.turns.lock().await.len(), 1);
+    f.cancel.cancel();
+    f.host.shutdown().await;
+}
+
+#[tokio::test]
 async fn unknown_submission_is_failed_and_never_replayed() {
     let f=fixture(Scenario::Lost).await;
     f.bench.enqueue("peer".into(),json!({"id":"thread"}),item("first"),None).await.unwrap();

@@ -2,7 +2,7 @@ use crate::{host::Host, storage, AppEvent, APPROVAL_RESOLVED};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{borrow::Cow, collections::HashMap, path::PathBuf, sync::Arc};
 use tokio::sync::{broadcast, watch, Mutex, Notify};
 
 pub fn key(device: &str, thread: &str) -> String { json!([device, thread]).to_string() }
@@ -49,6 +49,27 @@ pub struct Snapshot {
     #[serde(default)]
     pub draft_threads: HashMap<String, Value>,
     pub created: HashMap<String, Value>,
+}
+struct MigrationTarget<'a> {
+    device: &'a str,
+    thread_id: &'a str,
+    thread: &'a Value,
+}
+impl Snapshot {
+    fn migration_target(&self, queue_key: &str) -> Result<Option<MigrationTarget<'_>>> {
+        let Some(record) = self.created.get(queue_key) else { return Ok(None); };
+        let device = record["device"].as_str().context("会话迁移记录缺少设备标识")?;
+        let thread = &record["thread"];
+        let thread_id = thread["id"].as_str().context("会话迁移记录缺少会话标识")?;
+        Ok(Some(MigrationTarget { device, thread_id, thread }))
+    }
+
+    fn current_queue_key<'a>(&self, queue_key: &'a str) -> Result<Cow<'a, str>> {
+        Ok(match self.migration_target(queue_key)? {
+            Some(target) => Cow::Owned(key(target.device, target.thread_id)),
+            None => Cow::Borrowed(queue_key),
+        })
+    }
 }
 #[derive(Default)]
 struct Session { synced: bool, running: bool, blocked: bool, sequence: u64, epoch: u64 }
@@ -224,9 +245,11 @@ impl Workbench {
         ensure!(item.draft["text"].as_str().is_some_and(|text| !text.trim().is_empty()) && !item.input.is_empty(), "消息不能为空");
         ensure!(item.collaboration_mode.is_none() || !item.model.is_empty(), "请选择模型后再使用协作模式");
         let mut state = self.state.lock().await;
-        let thread = state.snapshot.created.get(&key(&device, &id)).map(|created| created["thread"].clone()).unwrap_or(thread);
-        let id = thread["id"].as_str().ok_or_else(|| anyhow!("缺少会话标识"))?.to_owned();
         let queue_key = key(&device, &id);
+        let (queue_key, device, id, thread) = match state.snapshot.migration_target(&queue_key)? {
+            Some(target) => (key(target.device, target.thread_id), target.device.into(), target.thread_id.into(), target.thread.clone()),
+            None => (queue_key, device, id, thread),
+        };
         let previous=state.snapshot.clone();
         let queue = state.snapshot.queues.entry(queue_key).or_insert_with(|| Queue { device, thread_id: id, thread, ..Queue::default() });
         ensure!(!queue.items.iter().any(|row| row.id == item.id), "消息已经在队列中");
@@ -246,8 +269,9 @@ impl Workbench {
         if let Some(key) = &restore_draft {
             ensure!(!state.snapshot.drafts.contains_key(key), "输入框已有草稿，请先处理后再编辑待发消息");
         }
+        let queue_key = state.snapshot.current_queue_key(queue_key)?;
         let previous = state.snapshot.clone();
-        let queue = state.snapshot.queues.get_mut(queue_key).ok_or_else(|| anyhow!("待发消息不存在"))?;
+        let queue = state.snapshot.queues.get_mut(queue_key.as_ref()).ok_or_else(|| anyhow!("待发消息不存在"))?;
         let index = queue.items.iter().position(|item| item.id == id).ok_or_else(|| anyhow!("待发消息不存在"))?;
         ensure!(queue.items[index].status != "sending", "消息正在发送，请先查看提交结果");
         let item = queue.items.remove(index);
@@ -260,7 +284,8 @@ impl Workbench {
     }
     pub async fn pause(&self, queue_key: &str, reason: String) -> Result<()> {
         let mut state = self.state.lock().await;
-        if let Some(queue) = state.snapshot.queues.get_mut(queue_key) {
+        let queue_key = state.snapshot.current_queue_key(queue_key)?;
+        if let Some(queue) = state.snapshot.queues.get_mut(queue_key.as_ref()) {
             if queue.paused.as_ref() == Some(&reason) { return Ok(()); }
             queue.paused = Some(reason);
             self.publish(&mut state)?;
@@ -269,8 +294,9 @@ impl Workbench {
     }
     pub async fn resume(&self, queue_key: &str, retry: Option<String>) -> Result<()> {
         let mut state = self.state.lock().await;
+        let queue_key = state.snapshot.current_queue_key(queue_key)?;
         let previous=state.snapshot.clone();
-        let queue = state.snapshot.queues.get_mut(queue_key).ok_or_else(|| anyhow!("待发消息不存在"))?;
+        let queue = state.snapshot.queues.get_mut(queue_key.as_ref()).ok_or_else(|| anyhow!("待发消息不存在"))?;
         if let Some(id) = retry {
             let item = queue.items.iter_mut().find(|item| item.id == id).ok_or_else(|| anyhow!("待发消息不存在"))?;
             ensure!(item.status == "failed", "此消息不需要重试");
@@ -283,7 +309,11 @@ impl Workbench {
         self.wake.notify_one();
         Ok(())
     }
-    pub async fn has_queue(&self, queue_key: &str) -> bool { self.state.lock().await.snapshot.queues.contains_key(queue_key) }
+    async fn has_queue(&self, queue_key: &str) -> Result<bool> {
+        let state = self.state.lock().await;
+        let queue_key = state.snapshot.current_queue_key(queue_key)?;
+        Ok(state.snapshot.queues.contains_key(queue_key.as_ref()))
+    }
     pub async fn call(&self, device: &str, method: &str, params: Value) -> Result<Value> {
         if let Some(thread) = params["threadId"].as_str() {
             match method {
@@ -293,7 +323,7 @@ impl Workbench {
                     if method == "thread/archive" {
                         self.pause(&queue_key, "操作已暂停待发队列".into()).await?;
                     }
-                    ensure!(!self.has_queue(&queue_key).await, "请先处理待发消息后执行此操作");
+                    ensure!(!self.has_queue(&queue_key).await?, "请先处理待发消息后执行此操作");
                 }
                 _ => {}
             }
