@@ -37,8 +37,6 @@ class MainActivity : TauriActivity() {
         RelayNative.active(true)
         RelayNative.visibility(true, consumeTarget())
         AndroidUpdates.resumed()
-        val settings = java.io.File(filesDir, "settings.json")
-        if (settings.exists() && JSONObject(settings.readText()).optJSONArray("devices")?.length() != 0) RelayNative.startBackground()
     }
     private fun consumeTarget(): String {
         val target = intent.getStringExtra("relayTarget") ?: if (intent.data?.scheme == "relay" && intent.data?.host == "connect") JSONObject().put("uri", intent.dataString).toString() else "{}"

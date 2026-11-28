@@ -405,6 +405,9 @@ impl Host {
         settings.devices.clear();for peer in peers{settings.devices.push(peer.config.read().await.clone());}
         settings.devices.sort_by(|a,b|a.id.cmp(&b.id));settings
     }
+    pub async fn has_paired_devices(&self) -> bool {
+        !self.peers.read().await.is_empty()
+    }
     pub async fn views(&self)->Vec<DeviceView> {
         let peers:Vec<_>=self.peers.read().await.values().cloned().collect();
         let mut views=Vec::new();for peer in peers{views.push(peer.view.read().await.clone());}views.sort_by(|a,b|a.id.cmp(&b.id));views
@@ -532,6 +535,19 @@ mod tests {
         assert!(matches!(receiver.try_recv().unwrap(), AppEvent::Diagnostic { .. }));
         let AppEvent::Codex { message, .. } = receiver.try_recv().unwrap() else { panic!("预期收到 Codex 事件"); };
         assert_eq!(message["relaySequence"], 1);
+    }
+
+    #[tokio::test]
+    async fn restored_devices_count_even_when_their_credentials_are_missing() {
+        let host = Host::new(Settings::default());
+        assert!(!host.has_paired_devices().await);
+        let (config, _, _) = crate::relay::create_invitation("ws://127.0.0.1:47321", ConnectionMode::Lan).unwrap();
+        let id = config.id.clone();
+        host.add(config, String::new()).await.unwrap();
+        assert!(host.has_paired_devices().await);
+        assert_eq!(host.views().await[0].state, "credentialMissing");
+        host.remove(&id).await.unwrap();
+        assert!(!host.has_paired_devices().await);
     }
 
     #[tokio::test]

@@ -2,8 +2,10 @@ use anyhow::{anyhow, Result};
 use jni::{objects::{GlobalRef, JClass, JString, JValue}, sys::{jboolean, jstring}, JNIEnv, JavaVM};
 use relay_core::AppEvent;
 use serde_json::{json, Value};
-use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, OnceLock}};
+use std::{path::PathBuf, sync::{atomic::{AtomicBool, Ordering}, Arc, OnceLock}};
 use tauri::plugin::{Builder, TauriPlugin};
+
+use super::Desktop;
 
 static VM: OnceLock<JavaVM> = OnceLock::new();
 static CLASS: OnceLock<GlobalRef> = OnceLock::new();
@@ -26,7 +28,11 @@ pub fn call(action: &str, value: Value) -> Result<Value> {
     if response["ok"] != true { return Err(anyhow!("{}", response["error"].as_str().unwrap_or("安卓系统操作失败"))); }
     Ok(response["value"].clone())
 }
-pub fn data_dir() -> Result<PathBuf> { Ok(PathBuf::from(call("dataPath", Value::Null)?.as_str().ok_or_else(||anyhow!("应用目录无效"))?)) }
+pub(super) async fn initialize_runtime() -> Result<Arc<Desktop>> {
+    let path = call("dataPath", Value::Null)?;
+    let data_dir = PathBuf::from(path.as_str().ok_or_else(|| anyhow!("应用目录无效"))?);
+    super::initialize(data_dir.join("settings.json")).await
+}
 pub fn device_name() -> Result<String> { Ok(call("deviceName", Value::Null)?.as_str().ok_or_else(||anyhow!("设备名称无效"))?.into()) }
 pub fn start_background() -> Result<()> { call("startBackground", Value::Null)?; Ok(()) }
 pub fn notify(event: &AppEvent) {
@@ -49,17 +55,32 @@ pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_configure(env: JNI
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_boot(env: JNIEnv, _: JClass) -> jstring {
-    let result = data_dir().and_then(|path| tauri::async_runtime::block_on(super::initialize(path.join("settings.json"))).map(|_|()));
+    let result = tauri::async_runtime::block_on(initialize_runtime());
     let value = result.err().map(|error|error.to_string()).unwrap_or_default();
     env.new_string(value).expect("启动结果").into_raw()
 }
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_app_agentrelay_mobile_RelayNative_visibility(mut env: JNIEnv, _: JClass, visible: jboolean, target: JString) {
-    FOREGROUND.store(visible != 0, Ordering::Release);
-    if visible != 0 {
-        let target: String = env.get_string(&target).map(Into::into).unwrap_or_default();
-        let value = serde_json::from_str::<Value>(&target).unwrap_or(Value::Null);
-        super::emit("relay:resume", value);
+    let visible = visible != 0;
+    let was_visible = FOREGROUND.swap(visible, Ordering::AcqRel);
+    if !visible { return; }
+
+    let target: String = env.get_string(&target).map(Into::into).unwrap_or_default();
+    let value = serde_json::from_str::<Value>(&target).unwrap_or(Value::Null);
+    super::emit("relay:resume", value);
+    if !was_visible {
+        tauri::async_runtime::spawn(async {
+            match initialize_runtime().await {
+                Ok(state) => {
+                    if state.host.has_paired_devices().await {
+                        if let Err(error) = start_background() {
+                            state.report_diagnostic(format!("无法启动 Relay 后台连接：{error}"), None).await;
+                        }
+                    }
+                }
+                Err(error) => eprintln!("无法恢复 Relay 运行时：{error}"),
+            }
+        });
     }
 }
 #[unsafe(no_mangle)]

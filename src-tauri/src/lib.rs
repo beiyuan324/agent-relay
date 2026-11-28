@@ -222,10 +222,12 @@ pub fn run() {
     builder.setup(|app|{
         *APP.lock().unwrap()=Some(app.handle().clone());
         #[cfg(target_os="android")]
-        let path=mobile::data_dir()?.join("settings.json");
+        let state = tauri::async_runtime::block_on(mobile::initialize_runtime())?;
         #[cfg(not(target_os="android"))]
-        let path=settings_path(app.path().config_dir().context("无法定位用户设置目录")?,std::env::consts::OS);
-        let state=tauri::async_runtime::block_on(initialize(path))?;
+        let state = {
+            let path = settings_path(app.path().config_dir().context("无法定位用户设置目录")?, std::env::consts::OS);
+            tauri::async_runtime::block_on(initialize(path))?
+        };
         app.manage(state);
         #[cfg(not(target_os="android"))] {
             app.manage(updater::Updates::new(app.package_info().version.to_string()));

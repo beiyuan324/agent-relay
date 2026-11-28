@@ -47,10 +47,9 @@ object RelayNative {
     fun notificationsAllowed(): Boolean = Build.VERSION.SDK_INT < 33 ||
         ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
     fun startBackground() {
-        if (!backgroundEnabled) return
         handler.post {
             val current = activity.get()
-            if (current != null && foreground) {
+            if (current != null && foreground && backgroundEnabled) {
                 ContextCompat.startForegroundService(context, Intent(context, RelayService::class.java))
                 current.requestNotifications()
             }

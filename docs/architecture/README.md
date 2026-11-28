@@ -35,7 +35,7 @@ flowchart LR
 | 工作区内核 | `workbench::Workbench` 接收队列和草稿命令，发布带 revision 的快照 | 依赖 `Host` 发布位置对齐已处理的事件和请求结果。负责顺序、确认、暂停、持久化和草稿会话迁移。 |
 | 设备连接 | `host::Host` 管理设备、共享、请求、连接生命周期 | `relay.rs` 处理邀请和本机连接地址。`remote.rs`、`crypto.rs`、`net.rs` 实现加密控制协议和传输，`tunnel.rs` 翻译 Worker 帧。`model.rs` 定义设备及控制协议数据。远端与本机的应答登记及清理由内部 `pending` 管理。 |
 | 本机执行 | `codex::Codex` 负责 app-server 生命周期及 Relay 支持的调用 | `approvals.rs` 校验审批载荷，`projects.rs`／`prompts.rs` 读取桌面状态和自定义提示词，`discovery.rs` 查找安装及命令路径。编译功能 `local-executor` 将这条链限制在支持本机执行的构建。 |
-| Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`RelayService`／`RelayNative` 管理后台、通知和系统权限。`PairingCredentials` 管理 Keystore 和密文偏好。`AndroidUpdates` 管理 APK 下载和安装 | Kotlin 通过 JNI 调用 Tauri Rust 运行时。WebView 通过许可清单调用 Android 系统操作。 |
+| Android 平台 | `MainActivity`／`RelayPlugin` 管理窗口和生命周期。`mobile::initialize_runtime` 装配共享的 Rust 运行时。`RelayService`／`RelayNative` 管理后台、通知和系统权限。`PairingCredentials` 管理 Keystore 和密文偏好。`AndroidUpdates` 管理 APK 下载和安装 | 回前台时从 `Host` 的配对状态判断是否请求后台连接，Kotlin 主线程读取后台开关并启动服务。WebView 通过许可清单调用 Android 系统操作。 |
 | Workers | `workers/relay/src/index.ts` 的 `fetch` 路由、`RelayRoom` 负责隧道注册、转发和排队 | Durable Object 的 WebSocket attachment、storage 和 alarm 支持休眠恢复。隧道帧由 `tunnel.rs` 消费，端到端身份验证由客户端完成。 |
 | 工具链 | Vite/TypeScript/Vitest、Cargo workspace、Tauri/Gradle、Wrangler、GitHub Actions | 前端、Rust 和 Worker 验证有独立入口。Windows 和 Android 安装包由各自流程签名，发布契约包括版本、文件名、签名和清单。 |
 
@@ -49,6 +49,7 @@ flowchart LR
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
 | 正在编辑的草稿和文本选择 | WebView Composer | Android 经 `save_draft` 保存可恢复副本，入队携带期望值和下一稿以避免覆盖中途编辑。 |
 | 当前设备／会话、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `localStorage` 保存界面偏好。根界面向 Composer 传入当前布局。原生系统负责窗口、输入法、通知及更新安装。 |
+| Android 后台连接 | `RelayNative` 的后台开关与 Android 服务生命周期 | Activity 提交界面可见性，Rust 运行时提供已恢复的配对状态。服务前台通知和系统权限由 Android 管理。 |
 | 运行时诊断 | Tauri 记录最近 100 条诊断，按来源保留设备归属 | `relay:event` 更新前台显示，原生快照用于重连和回前台。启动阶段及开发者日志由系统记录。 |
 | 更新状态 | 各平台 updater | `relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
 
