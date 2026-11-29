@@ -12,16 +12,16 @@ interface ThreadListOptions {
   term: string;
   revision: number;
   project: (device: string, rows: Json[], term: string, archived: boolean) => Json[];
-  onError?: (error: string) => void;
+  onCursorError?: (error: string) => void;
 }
 
-export function useThreadList({ device, enabled, archived, term, revision, project, onError }: ThreadListOptions) {
+export function useThreadList({ device, enabled, archived, term, revision, project, onCursorError }: ThreadListOptions) {
   const [rows, updateRows] = useState<Json[]>([]);
   const [next, setNext] = useState<NextPage | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const callbacks = useRef({ project, onError });
-  callbacks.current = { project, onError };
+  const callbacks = useRef({ project, onCursorError });
+  callbacks.current = { project, onCursorError };
   const lifecycle = useRef<{ stop: () => void; retry: () => Promise<void> } | null>(null);
 
   // 查询条件提交后立即撤销旧分页，再等待防抖计时。
@@ -70,13 +70,12 @@ export function useThreadList({ device, enabled, archived, term, revision, proje
           nextPage = page;
         }
         setNext(nextPage);
-        if (cursorError) throw new Error(cursorError);
-      } catch (failure) {
-        if (!stopped) {
-          const detail = message(failure);
-          setError(detail);
-          callbacks.current.onError?.(detail);
+        if (cursorError) {
+          if (callbacks.current.onCursorError) callbacks.current.onCursorError(cursorError);
+          else setError(cursorError);
         }
+      } catch (failure) {
+        if (!stopped) setError(message(failure));
       } finally {
         fetching = false;
         if (!stopped) setLoading(false);

@@ -26,7 +26,11 @@ function linkedText(text: string, key: string): ReactNode[] {
 const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml
     urlTransform={url => referenceKind(url) ? url : defaultUrlTransform(url)}
-    components={{ a: ({ children, href }) => <ReferenceLink href={href || ""} label={typeof children === "string" ? children : href || "引用"}>{children}</ReferenceLink> }}>{text}</ReactMarkdown></div>;
+    components={{
+      a: ({ children, href }) => <ReferenceLink href={href || ""} label={typeof children === "string" ? children : href || "引用"}>{children}</ReferenceLink>,
+      pre: ({ children }) => <pre tabIndex={0} aria-label="代码块">{children}</pre>,
+      table: ({ children }) => <div className="markdown-table" tabIndex={0} role="region" aria-label="消息表格"><table>{children}</table></div>,
+    }}>{text}</ReactMarkdown></div>;
 });
 function UserText({ part }: { part: Json }) {
   const text = part.text as string;
@@ -172,13 +176,13 @@ const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput,
       finally { setLoadingItems(false); }
     }}>{loadingItems ? "正在读取条目…" : turn.relayItemCursor ? "加载更多回合条目" : "加载回合条目"}</button>{itemError && <span role="alert">{itemError}</span>}</div>}
     {turn.status === "completed" && !partial && !results.length && !!process.length && <div className="turn-note">此回合没有最终答复，可展开处理过程查看。</div>}
-    {turn.error && <div className="inline-error"><AlertCircle size={15} />{turn.error.message || output(turn.error)}</div>}
+    {turn.error && <div className="inline-error"><AlertCircle size={15} /><span>{turn.error.message || output(turn.error)}</span></div>}
     {turn.status === "failed" && !turn.error && <div className="inline-error"><AlertCircle size={15} />此回合执行失败，可展开处理过程查看详情。</div>}
     {turn.status === "interrupted" && <div className="turn-note">此回合已停止或连接已结束。</div>}
   </section></HistoryOutputContext.Provider>;
 });
 export function Transcript({ conversationKey, scrollPositions, thread, running, older, hasOlder, loading, offline = false, onReference, onImplementPlan,
-  hit, returnToLatest, loadItems, loadOutput }: {
+  hit, returnToLatest, loadItems, loadOutput, emptyMessage }: {
   conversationKey: string;
   scrollPositions: Map<string, number>;
   thread: Json;
@@ -187,6 +191,7 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
   hasOlder: boolean;
   loading: boolean;
   offline?: boolean;
+  emptyMessage?: string;
   hit?: SearchHit | null;
   returnToLatest?: () => void;
   loadItems?: (turnId: string, cursor: string | null) => Promise<void>;
@@ -272,6 +277,7 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
         }
         older();
       }}>{loading ? "正在读取…" : "加载更早的回合"}</button>}
+      {emptyMessage && !loading && !running && !hasOlder && !thread.interrupted && !thread.turns?.length && <p className="transcript-empty">{emptyMessage}</p>}
       {(thread.turns || []).map((turn: Json) => <Turn key={`${conversationKey}:${turn.id}`} turn={turn} running={running && turn.status === "inProgress"} hitItem={hit?.turnId === turn.id ? hit?.itemId : undefined} offline={offline || loading} loadItems={loadItems} loadOutput={loadOutput} />)}
       {running && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress") && <div className="working-indicator"><span className="pulse-dot" />Codex 正在处理</div>}
       {thread.interrupted && <div className="inline-error"><AlertCircle size={15} />进程连接已结束，请刷新会话确认最终状态。</div>}

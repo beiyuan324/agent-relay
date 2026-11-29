@@ -99,8 +99,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
 
   const term = search.trim();
-  const { rows: threads, updateRows: setThreads, nextCursor, loading, loadMore, invalidate: invalidateThreads } = useThreadList({
-    device, enabled: available, archived: false, term, revision: listRevision, project: projectThreadPage, onError,
+  const { rows: threads, updateRows: setThreads, nextCursor, loading, error: listError, loadMore, retry: retryThreads, invalidate: invalidateThreads } = useThreadList({
+    device, enabled: available, archived: false, term, revision: listRevision, project: projectThreadPage, onCursorError: onError,
   });
   const {
     rows: archivedThreads, updateRows: setArchivedThreads, nextCursor: archivedNextCursor,
@@ -834,7 +834,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     archivedThreads, archivedNextCursor, archivedLoading, archivedError, archiveExpanded, toggleArchive,
     changeArchive, archiveReason,
     isArchiveBusy: (id: string) => !!archiveBusy[keyOf(device, id)],
-    search, setSearch, nextCursor, loading, opening, sending: selectedQueue?.items.some(item => item.status === "sending") ?? false, activeTurn, olderCursor,
+    search, setSearch, nextCursor, loading, listError, opening, sending: selectedQueue?.items.some(item => item.status === "sending") ?? false, activeTurn, olderCursor,
     queue: selectedQueue?.items || [],
     queuePaused: selectedQueue?.paused,
     removeQueued: (id: string) => { if (selectedKey) void remove(selectedKey, id); },
@@ -852,6 +852,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       refreshThreadLists();
       refreshProjects(target);
     },
-    loadMore, loadMoreArchived, retryArchived,
+    loadMore, retryThreads, loadMoreArchived, retryArchived,
   };
 }

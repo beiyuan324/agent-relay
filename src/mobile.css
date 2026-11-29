@@ -30,20 +30,22 @@
   .device-row .device-more { opacity: 1; pointer-events: auto; }
   .sidebar-footer-button { min-height: 52px; }
   .is-mobile.view-list .workspace,.is-mobile.view-conversation .thread-sidebar { display: none; }
-  .thread-sidebar { width: 100%; border: 0; background: var(--surface-muted); }
-  .thread-sidebar-top { padding: 4px 10px 4px 16px; margin-bottom: 8px; }
+  .thread-sidebar { --list-gutter: var(--space-4); width: 100%; border: 0; background: var(--surface-muted); }
+  .thread-sidebar-top { margin-bottom: var(--space-2); }
+  .mobile-thread-action { margin: 0 var(--list-gutter) var(--space-2); }
+  .mobile-thread-action .new-thread-button { width: 100%; }
   .mobile-device-picker { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 44px; padding: 0; }
   .mobile-device-picker strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
   .mobile-device-picker svg { flex-shrink: 0; }
   .icon-button { min-width: 44px; min-height: 44px; }
-  .search-box { margin: 0 16px 10px; padding: 0 12px; min-height: 44px; border-radius: 12px; }
+  .search-box { padding: 0 var(--space-3); min-height: 44px; border-radius: 12px; }
   .search-box input { min-height: 44px; font-size: 16px; }
-  .thread-list { padding: 0 10px 8px; }
+  .thread-list { padding-bottom: var(--space-2); }
+  .thread-list .load-older,.archived-thread-list .load-older,.archive-list-error .text-button { min-height: 44px; }
   .project-toggle,.project-title { height: 44px; }
   .thread-row { --archive-width: 44px; }
   .thread-item { height: 48px; }
   .thread-row .thread-archive { height: 48px; }
-  .thread-list-empty { display: grid; justify-items: center; gap: 12px; padding: 32px 16px; }
   .archive-toggle { min-height: 52px; font-size: 14px; }
   .workspace { min-width: 0; width: 100%; }
   .workspace-toolbar { min-height: 56px; padding: 4px 10px 4px 4px; gap: 4px; }
@@ -55,21 +57,23 @@
   .toolbar-trailing .execution-device { display: none; }
   .toolbar-trailing>.icon-button:last-child { display: none; }
   .toolbar-trailing .icon-button { min-width: 40px; min-height: 44px; padding: 0; }
-  .conversation-notices .session-banner { padding: 10px 16px; }
+  .conversation-notices .session-banner { padding: 10px 12px; gap: var(--space-2); }
+  .session-banner>div { flex-basis: 0; }
   .conversation-column { width: 100%; min-width: 0; }
-  .transcript { padding-left: 16px; padding-right: 16px; -webkit-overflow-scrolling: touch; }
+  .transcript { min-height: 0; padding-left: 16px; padding-right: 16px; -webkit-overflow-scrolling: touch; }
   .markdown { font-size: 16px; line-height: 1.8; }
   .markdown pre { max-width: 100%; font-size: 12px; }
-  .markdown table { display: block; max-width: 100%; overflow-x: auto; }
-  .composer-container { min-height: 0; max-height: 50%; padding: 6px 10px 10px; }
-  .composer { display: grid; grid-template-columns: auto minmax(0,1fr) auto; gap: 4px; padding: 10px 10px 6px; border-radius: 18px; box-shadow: none; }
+  .composer-container { min-height: 0; max-height: max(180px,50%); padding: 6px 10px 10px; overflow-y: auto; overscroll-behavior: contain; }
+  .composer { display: grid; grid-template-columns: auto minmax(0,1fr) auto; flex-shrink: 0; gap: 4px; padding: 10px 10px 6px; border-radius: 18px; box-shadow: none; }
   .composer .mention-composer { display: contents; }
   .composer textarea,.composer .mention-chips { grid-column: 1/-1; }
   .composer .mention-shortcuts { grid-column: 1; display: flex; gap: 0; margin: 0; }
   .composer .composer-bottom { display: contents; }
   .composer-option-trigger { grid-column: 2; }
+  .composer-option-trigger>svg { margin-left: auto; }
   .composer .composer-actions { grid-column: 3; }
-  .composer textarea { font-size: 16px; line-height: 1.6; min-height: 40px; max-height: min(140px,24vh); }
+  .composer .composer-steering { order: 1; }
+  .composer textarea { font-size: 16px; line-height: 1.6; min-height: 40px; max-height: clamp(40px,calc(100dvh - 280px),min(140px,24vh)); }
   .composer-bottom { margin-top: 4px; gap: 6px; align-items: center; }
   .composer-actions { gap: 4px; }
   .send-button { width: 44px; height: 44px; min-height: 44px; border-radius: 50%; }
@@ -91,7 +95,8 @@
   .modal { width: 100%; max-width: 100%; max-height: 100%; border-radius: 22px 22px 0 0; border-bottom: 0; }
   .modal.wide { width: 100%; height: 100%; }
   .modal-header { padding: 20px 20px 14px; min-height: 72px; }
-  .modal h2 { font-size: 21px; padding-right: 40px; }
+  .modal h2 { font-size: 21px; }
+  .modal h2,.modal-subtitle { margin-right: 44px; }
   .modal-close { top: 12px; right: 12px; border-radius: 50%; }
   .modal-body { padding: 16px 20px 24px; scrollbar-gutter: auto; }
   .modal-footer { padding: 12px 20px 16px; }
@@ -115,6 +120,10 @@
   .mention-shortcut { min-width: 44px; min-height: 44px; }
   .primary,.secondary { min-height: 44px; }
   .update-banner { font-size: 13px; padding: 8px 12px; }
+}
+@media (max-width:380px) {
+  .composer.is-running .composer-option-trigger { grid-column: 2/-1; }
+  .composer.is-running .composer-actions { grid-column: 1/-1; justify-self: end; }
 }
 @media (min-width:700px) and (max-width:1023px) and (min-height:500px) {
   .is-android .app-shell { grid-template-columns: 64px 260px minmax(0,1fr); }

@@ -8,6 +8,8 @@ export type RelayDisplayError = string | { device: string; message: string };
 export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { type: "codex" }>) => void, onError: (error: RelayDisplayError) => void) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [booting, setBooting] = useState(native);
+  const [startupError, setStartupError] = useState("");
+  const [startupAttempt, setStartupAttempt] = useState(0);
   const callbacks = useRef({ onCodexEvent, onError });
   callbacks.current = { onCodexEvent, onError };
   const position = useRef(0);
@@ -86,13 +88,18 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
       if (!stopped) setBooting(false);
     })().catch(error => {
       if (!stopped) {
-        callbacks.current.onError(message(error));
+        setStartupError(message(error));
         setBooting(false);
       }
     });
     return () => { stopped = true; dispose?.(); };
-  }, [publish, readSnapshot]);
+  }, [publish, readSnapshot, startupAttempt]);
 
+  const retryStartup = () => {
+    setStartupError("");
+    setBooting(true);
+    setStartupAttempt(previous => previous + 1);
+  };
   const refresh = useCallback(() => readSnapshot(), [readSnapshot]);
-  return { snapshot, booting, refresh };
+  return { snapshot, booting, startupError, retryStartup, refresh };
 }
