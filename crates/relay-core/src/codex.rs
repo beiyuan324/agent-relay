@@ -1,7 +1,7 @@
-use crate::{model::{terminal_turn_status, APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::PendingRequests};
+use crate::{model::{terminal_turn_status, CodexRpcError, APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::{PendingRequests, ReplyError}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
-use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex}, time::Duration};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex, OnceLock}, time::Duration};
 use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, sync::{broadcast, mpsc, oneshot, Mutex}};
 use tokio_util::sync::CancellationToken;
 pub use crate::discovery::discover;
@@ -22,6 +22,7 @@ fn publish_approval_resolved(events: &broadcast::Sender<Value>, id: &str) {
 struct Client {
     writer: mpsc::Sender<WriteJob>,
     pending: PendingRequests,
+    version: OnceLock<String>,
     approvals: StdMutex<HashMap<String, Approval>>,
     active: StdMutex<HashMap<String, String>>,
     unmaterialized: StdMutex<HashMap<String, Value>>,
@@ -108,7 +109,7 @@ impl Codex {
         let stdin = child.stdin.take().ok_or_else(|| anyhow!("无法连接 Codex stdin"))?;
         let stdout = child.stdout.take().ok_or_else(|| anyhow!("无法连接 Codex stdout"))?;
         let (writer, writes) = mpsc::channel::<WriteJob>(128);
-        let client = Arc::new(Client { writer,pending:PendingRequests::default(),approvals:StdMutex::new(HashMap::new()),active:StdMutex::new(HashMap::new()),unmaterialized:StdMutex::new(HashMap::new()),archived:StdMutex::new(HashSet::new()),resume_lock:Mutex::new(()),start_locks:StdMutex::new(HashMap::new()),ended:CancellationToken::new(),process_exited:CancellationToken::new() });
+        let client = Arc::new(Client { writer,pending:PendingRequests::default(),version:OnceLock::new(),approvals:StdMutex::new(HashMap::new()),active:StdMutex::new(HashMap::new()),unmaterialized:StdMutex::new(HashMap::new()),archived:StdMutex::new(HashSet::new()),resume_lock:Mutex::new(()),start_locks:StdMutex::new(HashMap::new()),ended:CancellationToken::new(),process_exited:CancellationToken::new() });
         // Initialization cancellation must terminate the process before it is published.
         let startup = client.ended.clone().drop_guard();
         let writer_stop = client.ended.clone();
@@ -167,10 +168,10 @@ impl Codex {
                     } else if let Some(id) = msg["id"].as_str() {
                         reader_client.pending.resolve(id, || {
                             if let Some(error) = msg.get("error") {
-                                let mut detail = error["message"].as_str().unwrap_or("Codex 请求失败").to_owned();
-                                if let Some(code) = error.get("code") { detail.push_str(&format!("（错误码：{code}）")); }
-                                if let Some(data) = error.get("data").filter(|data| !data.is_null()) { detail.push_str(&format!("；详情：{data}")); }
-                                Err(detail)
+                                match serde_json::from_value::<CodexRpcError>(error.clone()) {
+                                    Ok(error) => Err(ReplyError::Codex(error)),
+                                    Err(_) => Err(ReplyError::Relay("Codex 返回了无效的协议错误".into())),
+                                }
                             } else { Ok(msg["result"].clone()) }
                         });
                     }
@@ -192,7 +193,10 @@ impl Codex {
             tokio::select! { _ = stop.cancelled() => { let _ = child.kill().await; }, _ = child.wait() => { stop.cancel(); } }
         });
         let initialized = client.request("initialize", json!({"clientInfo":{"name":"agent_relay","title":"Relay","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})).await;
-        if let Err(error) = initialized { client.ended.cancel(); bail!("Codex 协议初始化失败：{error}"); }
+        let initialized = initialized.context("Codex 协议初始化失败")?;
+        if let Some(version) = initialized["userAgent"].as_str().and_then(|agent| agent.split_whitespace().next()).and_then(|product| product.split_once('/').map(|(_, version)| version)) {
+            let _ = client.version.set(version.to_owned());
+        }
         client.write(json!({"method":"initialized","params":{}})).await?;
         *slot = Some(client.clone());
         startup.disarm();
@@ -206,7 +210,8 @@ impl Codex {
                 Ok(path) => {
                     let client = self.get().await?;
                     let account = client.request("account/read",json!({"refreshToken":false})).await?;
-                    Ok(json!({"installed":true,"path":path.to_string_lossy(),"account":account}))
+                    Ok(json!({"installed":true,"path":path.to_string_lossy(),"account":account,
+                        "codexVersion":client.version.get(),"capabilities":client.capabilities()}))
                 }
                 Err(error) => Ok(json!({"installed":false,"error":error.to_string()})),
             };
@@ -228,7 +233,7 @@ impl Codex {
                     Ok(page) => page,
                     Err(error) => {
                         let detail = error.to_string();
-                        if projects.is_empty() && (detail.contains("错误码：-32601") || detail.contains("unknown variant `project/list`") || detail.contains("Unknown method: project/list")) {
+                        if projects.is_empty() && (error.downcast_ref::<CodexRpcError>().is_some_and(|error| error.code == -32601) || detail.contains("unknown variant `project/list`") || detail.contains("Unknown method: project/list")) {
                             return desktop.catalog(None);
                         }
                         return Err(error).context("无法读取 Codex 项目列表");
@@ -257,7 +262,7 @@ impl Codex {
             publish_approval_resolved(&self.events, id);
             return Ok(json!({}));
         }
-        ensure!(matches!(method,"thread/list"|"thread/read"|"thread/start"|"thread/resume"|"thread/archive"|"thread/unarchive"|"thread/turns/list"|"thread/items/list"|"thread/compact/start"|"thread/fork"|"thread/name/set"|"thread/goal/get"|"thread/goal/set"|"thread/goal/clear"|"review/start"|"collaborationMode/list"|"mcpServerStatus/list"|"account/rateLimits/read"|"turn/start"|"turn/interrupt"|"model/list"|"account/read"|"fuzzyFileSearch"|"app/list"|"skills/list"), "不支持的 Codex 操作");
+        ensure!(matches!(method,"thread/list"|"thread/read"|"thread/start"|"thread/resume"|"thread/archive"|"thread/unarchive"|"thread/turns/list"|"thread/items/list"|"thread/items/read"|"thread/search"|"thread/searchOccurrences"|"thread/compact/start"|"thread/fork"|"thread/name/set"|"thread/goal/get"|"thread/goal/set"|"thread/goal/clear"|"review/start"|"collaborationMode/list"|"mcpServerStatus/list"|"account/rateLimits/read"|"turn/start"|"turn/steer"|"turn/interrupt"|"model/list"|"account/read"|"fuzzyFileSearch"|"app/list"|"skills/list"), "不支持的 Codex 操作");
         ensure!(params.is_object(), "参数必须是对象");
         if matches!(method, "fuzzyFileSearch" | "app/list" | "skills/list") {
             let allowed: &[&str] = match method {
@@ -406,18 +411,46 @@ impl Codex {
             }
             return Ok(result);
         }
+        if method == "turn/steer" {
+            ensure!(params.as_object().unwrap().keys().all(|key| ["threadId", "expectedTurnId", "input"].contains(&key.as_str())), "追加指令包含未开放的字段");
+            let thread = params["threadId"].as_str().filter(|id| !id.is_empty() && id.len() <= 200).ok_or_else(|| anyhow!("缺少或无效的会话标识"))?;
+            ensure!(params["expectedTurnId"].as_str().is_some_and(|id| !id.is_empty() && id.len() <= 200), "缺少或无效的目标回合标识");
+            ensure!(params["input"].as_array().is_some_and(|items| !items.is_empty() && items.iter().all(|item| matches!(item["type"].as_str(), Some("text" | "skill" | "mention")))), "追加指令只接受文字和引用");
+            let _start_guard = client.lock_thread(thread).await;
+            ensure!(!lock(&client.archived).contains(thread), "请先恢复已归档的会话");
+            return client.request(method, params).await;
+        }
+        if matches!(method, "thread/search" | "thread/searchOccurrences" | "thread/items/read") {
+            let allowed: &[&str] = match method {
+                "thread/search" => &["searchTerm", "cursor", "limit", "archived"],
+                "thread/searchOccurrences" => &["threadId", "searchTerm", "cursor", "limit"],
+                _ => &["threadId", "turnId", "itemIds"],
+            };
+            ensure!(params.as_object().unwrap().keys().all(|key| allowed.contains(&key.as_str())), "查询包含未开放的字段");
+            if method != "thread/items/read" {
+                ensure!(params["searchTerm"].as_str().is_some_and(|term| !term.trim().is_empty() && term.len() <= 4096), "搜索文字无效或过长");
+                if let Some(limit) = params.get("limit") {
+                    ensure!(limit.as_u64().is_some_and(|value| (1..=100).contains(&value)), "搜索分页数量无效");
+                }
+            }
+        }
         if method == "turn/start" {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?.to_string();
             let _start_guard=client.lock_thread(&thread).await;
             ensure!(!lock(&client.active).contains_key(&thread), "此会话已有回合正在运行");
             return client.start_turn(&thread, method, params, "").await;
         }
-        if method == "thread/resume" {
+        let mut result = if method == "thread/resume" {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?;
             let _start_guard = client.lock_thread(thread).await;
-            return client.resume(thread).await;
+            client.resume(thread).await?
+        } else {
+            client.request(method,params).await?
+        };
+        if matches!(method, "thread/read" | "thread/resume") {
+            let response = result.as_object_mut().ok_or_else(|| anyhow!("Codex 返回了无效的会话数据"))?;
+            response.insert("relayCapabilities".into(), client.capabilities());
         }
-        let mut result = client.request(method,params).await?;
         if method == "thread/start" {
             let thread = result["thread"]["id"].as_str().ok_or_else(||anyhow!("Codex 返回了无效的会话数据"))?.to_owned();
             // A new thread is already loaded, but has no persisted history until its first turn.
@@ -429,6 +462,20 @@ impl Codex {
     }
 }
 impl Client {
+    fn capabilities(&self) -> Value {
+        let version = self.version.get().and_then(|version| {
+            let build = version.split('+').next()?;
+            let (core, stable) = build.split_once('-').map_or((build, true), |(core, _)| (core, false));
+            let mut parts = core.split('.');
+            let version = (parts.next()?.parse::<u64>().ok()?, parts.next()?.parse::<u64>().ok()?, parts.next()?.parse::<u64>().ok()?, stable);
+            parts.next().is_none().then_some(version)
+        });
+        let at_least = |minor| version.map(|version| version >= (0, minor, 0, true));
+        // 使用已核对协议的稳定版作为能力下限。
+        json!({"turnSteer":at_least(100), "turnHistory":at_least(122), "itemHistory":at_least(150),
+            "threadSearch":at_least(150), "deferredItemOutput":at_least(172)})
+    }
+
     fn resolve_server_request(&self, rpc_id: &Value, events: &broadcast::Sender<Value>) {
         lock(&self.approvals).retain(|id, approval| {
             if &approval.rpc_id != rpc_id { return true; }
@@ -454,7 +501,7 @@ impl Client {
         self.write(json!({"id":pending.id(),"method":method,"params":params})).await?;
         let result = tokio::time::timeout(Duration::from_secs(90), pending.response()).await;
         match result {
-            Ok(Ok(result)) => result.map_err(|e|anyhow!(e)),
+            Ok(Ok(result)) => result.map_err(anyhow::Error::from),
             Ok(Err(_)) => bail!("Codex 连接已断开；请刷新会话确认提交结果"),
             Err(_) => bail!("Codex 请求超时；不会自动重发，请刷新会话确认提交结果"),
         }
@@ -497,7 +544,7 @@ impl Client {
         // Rejoin the thread to recover host permissions and subscriptions, without
         // hydrating its entire history before the bounded turns/list request.
         let observed_active = lock(&self.active).get(id).cloned();
-        let result = self.request("thread/resume",json!({"threadId":id,"excludeTurns":true})).await.map_err(|error| anyhow!("无法接续此会话：{error:#}"))?;
+        let result = self.request("thread/resume",json!({"threadId":id,"excludeTurns":true})).await.context("无法接续此会话")?;
         ensure!(!self.ended.is_cancelled(), "Codex 进程连接已结束");
         let mut active = lock(&self.active);
         // Turn notifications received during resume are newer than its snapshot.
@@ -522,7 +569,7 @@ mod tests {
 
     fn client(writer: mpsc::Sender<WriteJob>) -> Arc<Client> {
         Arc::new(Client {
-            writer, pending: PendingRequests::default(), approvals: StdMutex::new(HashMap::new()),
+            writer, pending: PendingRequests::default(), version: OnceLock::new(), approvals: StdMutex::new(HashMap::new()),
             active: StdMutex::new(HashMap::new()), unmaterialized: StdMutex::new(HashMap::new()),
             archived: StdMutex::new(HashSet::new()), resume_lock: Mutex::new(()),
             start_locks: StdMutex::new(HashMap::new()), ended: CancellationToken::new(), process_exited: CancellationToken::new(),

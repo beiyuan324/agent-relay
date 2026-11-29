@@ -64,7 +64,14 @@ export function applyEvent(previous: Json, event: Json, receivedAt = Date.now())
     const timing = { ...turn.relayTiming };
     if (method === "turn/started" && timing.startedAtMs == null) timing.startedAtMs = receivedAt;
     if (method === "turn/completed" && timing.completedAtMs == null) timing.completedAtMs = receivedAt;
-    turn = { ...turn, ...p.turn, items: p.turn?.items?.length ? p.turn.items : turn.items, relayTiming: timing };
+    const returned: Json[] = p.turn?.items || [];
+    let items = turn.items;
+    if (returned.length && p.turn.itemsView === "summary") {
+      const byId = new Map<string, Json>(items.map((item: Json) => [item.id, item]));
+      for (const item of returned) byId.set(item.id, { ...byId.get(item.id), ...item });
+      items = [...byId.values()];
+    } else if (returned.length) items = returned;
+    turn = { ...turn, ...p.turn, items, relayTiming: timing };
     next.turns[index] = turn;
     return next;
   }

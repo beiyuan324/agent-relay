@@ -2,7 +2,22 @@ use serde_json::Value;
 use std::{collections::HashMap, sync::{Mutex, MutexGuard}};
 use tokio::sync::oneshot;
 
-pub(crate) type Reply = Result<Value, String>;
+#[derive(Debug, PartialEq)]
+pub(crate) enum ReplyError {
+    Relay(String),
+    Codex(crate::model::CodexRpcError),
+}
+
+impl From<ReplyError> for anyhow::Error {
+    fn from(error: ReplyError) -> Self {
+        match error {
+            ReplyError::Relay(message) => anyhow::Error::msg(message),
+            ReplyError::Codex(error) => anyhow::Error::new(error),
+        }
+    }
+}
+
+pub(crate) type Reply = Result<Value, ReplyError>;
 type Waiters = HashMap<String, oneshot::Sender<Reply>>;
 
 #[derive(Default)]
@@ -47,7 +62,7 @@ impl PendingRequests {
 
     pub(crate) fn fail_all(&self, message: &str) {
         for (_, waiter) in self.waiters().drain() {
-            let _ = waiter.send(Err(message.to_owned()));
+            let _ = waiter.send(Err(ReplyError::Relay(message.to_owned())));
         }
     }
 
@@ -93,7 +108,7 @@ mod tests {
         pending.fail_all("连接结束");
 
         assert_eq!(third.response().await.unwrap(), Ok(Value::Bool(true)));
-        assert_eq!(second.response().await.unwrap(), Err("连接结束".into()));
+        assert_eq!(second.response().await.unwrap(), Err(ReplyError::Relay("连接结束".into())));
         assert!(pending.is_empty());
     }
 }

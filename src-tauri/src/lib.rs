@@ -206,8 +206,14 @@ async fn detect_codex()->Result<Value,String>{
     #[cfg(target_os="android")] { Err("请在执行电脑上配置 Codex".into()) }
 }
 #[tauri::command]
-async fn codex_call(state:State<'_,Arc<Desktop>>,device:String,method:String,params:Value)->Result<Value,String>{
-    state.workbench.call(&device, &method, params).await.map_err(error)
+async fn codex_call(state:State<'_,Arc<Desktop>>,device:String,method:String,params:Value)->Result<Value,Value>{
+    state.workbench.call(&device, &method, params).await.map_err(|failure| {
+        if let Some(rpc) = failure.downcast_ref::<relay_core::CodexRpcError>() {
+            serde_json::json!(rpc)
+        } else {
+            Value::String(error(failure))
+        }
+    })
 }
 #[tauri::command]
 async fn set_sharing(state:State<'_,Arc<Desktop>>,enabled:bool)->Result<(),String>{

@@ -11,8 +11,24 @@ export async function command<T>(name: string, args: Json = {}): Promise<T> {
   if (!native) throw new Error("请在 Relay 应用中使用此功能。浏览器预览不连接本机或远端 Codex。");
   return invoke<T>(name, args);
 }
-export const call = <T = Json>(device: string, method: string, params: Json = {}) =>
-  command<T>("codex_call", { device, method, params });
+export class CodexRpcError extends Error {
+  constructor(readonly code: number, readonly detail: string, readonly data: unknown) {
+    super(`${detail}（错误码：${code}）${data == null ? "" : `；详情：${JSON.stringify(data)}`}`);
+  }
+}
+
+export async function call<T = Json>(device: string, method: string, params: Json = {}): Promise<T> {
+  try {
+    return await command<T>("codex_call", { device, method, params });
+  } catch (error) {
+    if (error && typeof error === "object" && "code" in error && typeof error.code === "number"
+      && "message" in error && typeof error.message === "string") {
+      throw new CodexRpcError(error.code, error.message, "data" in error ? error.data : undefined);
+    }
+    throw error;
+  }
+}
+
 export const subscribeEvent = <T>(name: string, handler: (payload: T) => void) =>
   listen<T>(name, event => handler(event.payload));
 export const mobileAction = <T = Json>(action: string, value: Json = {}) => command<T>("mobile_action", { action, value });

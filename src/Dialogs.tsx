@@ -147,8 +147,8 @@ export function NewThreadDialog({ projects, initialCwd, initialProjectId, device
     {error && <p className="error-text" role="alert">{error}</p>}
   </Modal>;
 }
-export function DiagnosticsDialog({ snapshot, close }: { snapshot: Snapshot | null; close: () => void }) {
+export function DiagnosticsDialog({ snapshot, codexVersion, close }: { snapshot: Snapshot | null; codexVersion?: string | null; close: () => void }) {
   const [copied, setCopied] = useState(false), [error, setError] = useState("");
-  const text = [`Relay ${appVersion} · ${snapshot?.settings.identity.platform || "桌面预览"}`, snapshot?.listenerError, ...(snapshot?.diagnostics || [])].filter(Boolean).join("\n");
+  const text = [`Relay ${appVersion} · ${snapshot?.settings.identity.platform || "桌面预览"}`, codexVersion && `执行端 Codex ${codexVersion}`, snapshot?.listenerError, ...(snapshot?.diagnostics || [])].filter(Boolean).join("\n");
   return <Modal title="连接诊断" close={close} wide footer={<button className="secondary full" onClick={() => { void copyText(text).then(() => setCopied(true)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制诊断信息"}</button>}><pre className="diagnostics">{text}{!snapshot?.diagnostics.length && !snapshot?.listenerError ? "\n暂无连接错误。" : ""}</pre>{error && <p className="error-text">{error}</p>}</Modal>;
 }

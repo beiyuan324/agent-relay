@@ -191,7 +191,7 @@ impl Workbench {
                         let mut state = this.state.lock().await;
                         let Some(current) = state.snapshot.queues.get_mut(&key(&queue.device, &queue.thread_id)) else { continue; };
                         let Some(item) = current.items.first_mut().filter(|item| item.id == queue.items[0].id) else { continue; };
-                        let detail = error.to_string();
+                        let detail = format!("{error:#}");
                         if item.status == "sending" {
                             item.status = "failed".into();
                             item.error = Some(detail.clone());

@@ -1,6 +1,6 @@
 #[cfg(feature = "local-executor")]
 use crate::codex::Codex;
-use crate::{crypto, model::*, net::{self, Transport, Wire}, pending::PendingRequests, remote, tunnel};
+use crate::{crypto, model::*, net::{self, Transport, Wire}, pending::{PendingRequests, ReplyError}, remote, tunnel};
 use anyhow::{anyhow, bail, ensure, Result};
 use serde_json::Value;
 use std::{collections::HashMap, sync::{Arc, Mutex as StdMutex, atomic::{AtomicBool, Ordering}}, time::{Duration, Instant}};
@@ -294,7 +294,7 @@ impl Host {
                         _=writer_cancel.cancelled()=>break,
                         frame=outbound.recv()=>{
                             let Some(frame)=frame else{break};
-                            if matches!(&frame,Control::Event{..}|Control::Response{result:Some(_),..}) && (!writer_host.settings.read().await.sharing || !writer_connection.ready.load(Ordering::Acquire)){continue;}
+                            if matches!(&frame,Control::Event{..}|Control::Response{result:Some(_),..}|Control::Response{rpc_error:Some(_),..}) && (!writer_host.settings.read().await.sharing || !writer_connection.ready.load(Ordering::Acquire)){continue;}
                             if remote::send(&wire_outgoing,&mut send_cipher,&frame).await.is_err(){writer_cancel.cancel();break;}
                         }
                     }
@@ -365,11 +365,11 @@ impl Host {
                             Control::Request{id:request_id,method,params}=>{
                                 ensure!(connection.ready.load(Ordering::Acquire),"设备尚未获得双方确认");
                                 if !self.settings.read().await.sharing {
-                                    connection.outgoing.try_send(Control::Response{id:request_id,result:None,error:Some("此电脑已暂停共享".into())}).map_err(|_|anyhow!("设备请求队列已满"))?;continue;
+                                    connection.outgoing.try_send(Control::Response{id:request_id,result:None,error:Some("此电脑已暂停共享".into()),rpc_error:None}).map_err(|_|anyhow!("设备请求队列已满"))?;continue;
                                 }
                                 let permit=connection.requests.clone().try_acquire_owned();
                                 let Ok(permit)=permit else{
-                                    connection.outgoing.try_send(Control::Response{id:request_id,result:None,error:Some("执行电脑当前请求过多，请稍后重试".into())}).map_err(|_|anyhow!("设备请求队列已满"))?;
+                                    connection.outgoing.try_send(Control::Response{id:request_id,result:None,error:Some("执行电脑当前请求过多，请稍后重试".into()),rpc_error:None}).map_err(|_|anyhow!("设备请求队列已满"))?;
                                     continue;
                                 };
                                 let host=self.clone();let connection=connection.clone();
@@ -380,15 +380,22 @@ impl Host {
                                     let _operation=host.operations.read().await;
                                     let result=host.local_call(&method,params).await;
                                     if connection.cancel.is_cancelled() || !host.settings.read().await.sharing || !connection.ready.load(Ordering::Acquire){return;}
-                                    let frame=match result{Ok(value)=>Control::Response{id:request_id,result:Some(value),error:None},Err(error)=>Control::Response{id:request_id,result:None,error:Some(error.to_string())}};
+                                    let frame = match result {
+                                        Ok(value) => Control::Response { id: request_id, result: Some(value), error: None, rpc_error: None },
+                                        Err(error) => Control::Response {
+                                            id: request_id, result: None, error: Some(format!("{error:#}")),
+                                            rpc_error: error.downcast_ref::<CodexRpcError>().cloned(),
+                                        },
+                                    };
                                     let _=connection.outgoing.send(frame).await;
                                 });
                             }
-                            Control::Response{id:request_id,result,error}=>{
+                            Control::Response{id:request_id,result,error,rpc_error}=>{
                                 ensure!(connection.ready.load(Ordering::Acquire),"设备尚未获得双方确认");
-                                connection.pending.resolve(&request_id, || match error {
-                                    Some(error) => Err(error),
-                                    None => Ok(result.unwrap_or(Value::Null)),
+                                connection.pending.resolve(&request_id, || match (rpc_error, error) {
+                                    (Some(error), _) => Err(ReplyError::Codex(error)),
+                                    (None, Some(error)) => Err(ReplyError::Relay(error)),
+                                    (None, None) => Ok(result.unwrap_or(Value::Null)),
                                 });
                             }
                             Control::Event{message}=>{
@@ -434,7 +441,7 @@ impl Host {
         ensure!(matches!(tokio::time::timeout(Duration::from_secs(10), connection.outgoing.send(frame)).await,
             Ok(Ok(()))), "设备请求未能发送");
         match tokio::time::timeout(Duration::from_secs(100), pending.response()).await {
-            Ok(Ok(value)) => value.map_err(|error| anyhow!(error)),
+            Ok(Ok(value)) => value.map_err(anyhow::Error::from),
             _ => bail!("设备请求超时或中断；不会自动重发，请刷新会话确认提交结果"),
         }
     }

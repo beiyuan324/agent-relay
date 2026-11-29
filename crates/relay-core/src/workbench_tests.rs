@@ -318,7 +318,7 @@ async fn fixture(scenario:Scenario)->Fixture {
                             }) }).await.unwrap();
                         }
                         remote::send(&transport.outgoing, &mut send, &Control::Response {
-                            id, result: Some(json!({"turn":{"id":turn_id,"status":status,"items":[]}})), error: None,
+                            id, result: Some(json!({"turn":{"id":turn_id,"status":status,"items":[]}})), error: None, rpc_error: None,
                         }).await.unwrap();
                         continue;
                     }
@@ -335,7 +335,7 @@ async fn fixture(scenario:Scenario)->Fixture {
                 },
                 _=>json!({}),
             };
-            remote::send(&transport.outgoing,&mut send,&Control::Response{id,result:Some(response),error:None}).await.unwrap();
+            remote::send(&transport.outgoing,&mut send,&Control::Response{id,result:Some(response),error:None,rpc_error:None}).await.unwrap();
         }
     });
     let host=Host::new(Settings::default());

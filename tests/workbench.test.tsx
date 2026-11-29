@@ -431,14 +431,14 @@ it("rejects older-page responses after reopening the same session", async () => 
   expect(result.current.olderCursor).toBe("fresh-cursor");
   expect(onError).not.toHaveBeenCalled();
 });
-it("clears the old pagination cursor when refresh falls back to full history", async () => {
+it("clears the old pagination cursor when the executor no longer supports turn pagination", async () => {
   let refreshing = false;
   const refetched: string[] = [];
   rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId } };
     if (method === "thread/turns/list") {
       if (!refreshing) return { data: [{ id: "cached", status: "completed" }], nextCursor: "old-cursor" };
-      if (params.cursor) { refetched.push(params.cursor); throw new Error("历史游标已失效"); }
+      if (params.cursor) { refetched.push(params.cursor); throw Object.assign(new Error("Method not found"), { code: -32601 }); }
       return { data: [{ id: "new", status: "completed" }], nextCursor: "expired-cursor" };
     }
     if (method === "thread/read" && params.includeTurns) return { thread: { id: params.threadId, turns: [{ id: "cached", status: "completed" }, { id: "new", status: "completed" }] } };

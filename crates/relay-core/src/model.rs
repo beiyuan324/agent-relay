@@ -78,6 +78,23 @@ pub enum AppEvent {
     // 握手从对端获得身份后，由应用层保存配对快照。
     Persist,
 }
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CodexRpcError {
+    pub code: i64,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl std::fmt::Display for CodexRpcError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}（错误码：{}）", self.message, self.code)?;
+        if let Some(data) = &self.data { write!(f, "；详情：{data}")?; }
+        Ok(())
+    }
+}
+
+impl std::error::Error for CodexRpcError {}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum Control {
@@ -85,7 +102,11 @@ pub enum Control {
     Trust { approved: bool },
     Sharing { enabled: bool },
     Request { id: String, method: String, params: Value },
-    Response { id: String, result: Option<Value>, error: Option<String> },
+    Response {
+        id: String, result: Option<Value>, error: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rpc_error: Option<CodexRpcError>,
+    },
     Event { message: Value },
     Ping,
     Pong,

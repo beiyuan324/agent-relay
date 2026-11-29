@@ -1,6 +1,24 @@
+import { createContext, useContext, useState } from "react";
+import { message } from "./presentation";
 import { AlertCircle, ChevronDown, FileCode2, Globe2, Image, Loader2, Terminal, Users, Wrench } from "lucide-react";
 import type { Json } from "./relay-types";
 import { displayText as text } from "./message-text";
+
+export const HistoryOutputContext = createContext<((itemId: string) => Promise<void>) | undefined>(undefined);
+
+function DeferredOutput({ itemId }: { itemId: string }) {
+  const load = useContext(HistoryOutputContext);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  return <div className="history-item-actions"><button type="button" className="secondary small" disabled={!load || loading} onClick={async () => {
+    if (!load) return;
+    setLoading(true);
+    setError("");
+    try { await load(itemId); }
+    catch (failure) { setError(message(failure)); }
+    finally { setLoading(false); }
+  }}>{loading ? "正在读取输出…" : "读取完整输出"}</button>{error && <span role="alert">{error}</span>}</div>;
+}
 
 function commandText(item: Json): string {
   return Array.isArray(item.command) ? item.command.join(" ") : text(item.command);
@@ -190,10 +208,10 @@ export function ToolActivity({ item, active }: { item: Json; active: boolean }) 
       {command ? <>
         <pre className="activity-command"><span className="activity-prompt" aria-hidden="true" />{visibleCommand || "未提供命令"}</pre>
         {item.cwd && <div className="activity-cwd" title={item.cwd}>{item.cwd}</div>}
-        <pre className={!item.aggregatedOutput ? "activity-empty" : undefined}>{text(item.aggregatedOutput) || (running ? "等待输出…" : "无输出")}</pre>
+        {item.relayOutputDeferred ? <DeferredOutput itemId={item.id} /> : <pre className={!item.aggregatedOutput ? "activity-empty" : undefined}>{text(item.aggregatedOutput) || (running ? "等待输出…" : "无输出")}</pre>}
         {visibleCommand !== fullCommand && <details className="activity-raw"><summary>完整启动命令</summary><pre>{fullCommand}</pre></details>}
       </> : files ? (item.changes || []).map((change: Json, index: number) => <div key={index}><div className="file-path">{change.path}</div><pre className="diff">{change.diff || text(change.kind)}</pre></div>)
-        : known ? <>{input != null && <><div className="activity-section-label">输入</div><pre>{text(input)}</pre></>}<div className="activity-section-label">输出</div><pre className={!result ? "activity-empty" : undefined}>{result || (running ? "等待输出…" : item.error ? "未返回结果" : "无输出")}</pre></>
+        : known ? <>{input != null && <><div className="activity-section-label">输入</div><pre>{text(input)}</pre></>}<div className="activity-section-label">输出</div>{item.relayOutputDeferred ? <DeferredOutput itemId={item.id} /> : <pre className={!result ? "activity-empty" : undefined}>{result || (running ? "等待输出…" : item.error ? "未返回结果" : "无输出")}</pre>}</>
           : <pre>{text(item)}</pre>}
       {item.error && <pre className="activity-error">{text(item.error)}</pre>}
       <div className="activity-footer"><span>{typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0 ? (item.durationMs < 1000 ? "<1 秒" : (item.durationMs / 1000).toFixed(1) + " 秒") : ""}</span><span>{command && typeof item.exitCode === "number" ? "退出码 " + item.exitCode : state}</span></div>

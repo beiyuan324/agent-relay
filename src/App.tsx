@@ -22,6 +22,7 @@ import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./s
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
 import { Inspector, Transcript } from "./Transcript";
+import { ThreadSearch } from "./ThreadSearch";
 import { Approval } from "./Approval";
 import { Modal } from "./Modal";
 import { DeviceDialog, DiagnosticsDialog, NewThreadDialog, PairDialog, SettingsDialog } from "./Dialogs";
@@ -30,7 +31,7 @@ import { applyTheme } from "./theme";
 
 declare global { interface Window { __relayBack?: () => boolean } }
 
-type Dialog = { kind: "pair"; id: number; initialUri: string } | "settings" | "new" | "diagnostics" | "help" | null;
+type Dialog = { kind: "pair"; id: number; initialUri: string } | "settings" | "new" | "diagnostics" | "help" | "search-body" | null;
 const collapsedProjectsKey = "relay.collapsedProjects";
 const deviceSidebarKey = "relay.deviceSidebarCollapsed";
 const referenceLabels: Record<string, string> = { plugin: "插件", app: "应用", file: "文件" };
@@ -381,7 +382,7 @@ export default function App() {
     } catch (error) { setError(message(error)); }
   };
   const send = async () => {
-    if (!canCompose || !draft.trim()) return;
+    if (!canCompose || workbench.steering || !draft.trim()) return;
     if (draft.trim() === "/") { composer.current?.focus(); composer.current?.setSelectionRange(1, 1); return; }
     const slash = parseSlash(draft);
     if (slash) {
@@ -437,6 +438,14 @@ export default function App() {
     else if (commandDialog.kind === "goal") await workbench.runCommand(value.action === "clear" ? "thread/goal/clear" : "thread/goal/set", value.action === "clear" ? {} : value.action === "status" ? { status: value.status } : value, scope);
   };
   const queueing = !!workbench.activeTurn || workbench.sending || workbench.queue.length > 0;
+  const steerTurnId = workbench.environment?.capabilities?.turnSteer === true ? workbench.activeTurn?.id : undefined;
+  const canSteer = canCompose && !!steerTurnId && !workbench.steering && !!draft.trim() && draft.trim() !== "/" && !parseSlash(draft);
+  const steerMessage = async () => {
+    if (!canSteer || !steerTurnId) return;
+    const sent = draftState;
+    setError("");
+    if (await workbench.steer(sent, steerTurnId)) consumeDraft(sent, key);
+  };
   const editQueued = async (id: string) => {
     if (draft.length || editingQueueRef.current !== null) return;
     editingQueueRef.current = key;
@@ -600,7 +609,9 @@ export default function App() {
           <button className="icon-button new-thread-button" aria-label="新建会话" title={`新建会话 (${modifier}+N)`} disabled={!available} onClick={() => beginNewThread()}><Plus size={20} /></button>
         </div>
       </div>
-      <div className="search-box"><Search size={15} /><input ref={searchInput} value={workbench.search} disabled={!available} placeholder="搜索会话" aria-label="搜索会话" title={`搜索会话 (${modifier}+K)`} onChange={event => workbench.setSearch(event.target.value)} /></div>
+      <div className="search-box"><Search size={15} /><input ref={searchInput} value={workbench.search} disabled={!available} placeholder="搜索会话" aria-label="搜索会话" title={`搜索会话 (${modifier}+K)`} onChange={event => workbench.setSearch(event.target.value)} />
+        <button type="button" className="secondary small body-search-trigger" disabled={!available || workbench.environment?.capabilities?.threadSearch !== true} title="搜索对话正文（执行电脑需支持正文搜索）" onClick={() => setDialog("search-body")}>搜正文</button>
+      </div>
       {!!workbench.requests.length && <button className="approval-nav" disabled={!available} onClick={() => {
         const threadId = workbench.requests[0].params?.threadId;
         setError("");
@@ -652,10 +663,12 @@ export default function App() {
             {workbench.thread.relayArchived && <div className="session-banner archived-banner" role="status"><Archive size={16} /><div><strong>此会话已归档</strong></div><button className="secondary small" disabled={!available || workbench.opening || workbench.isArchiveBusy(workbench.thread.id)} onClick={() => { setError(""); void workbench.changeArchive(workbench.thread!, false); }}><ArchiveRestore size={14} />{workbench.isArchiveBusy(workbench.thread.id) ? "正在恢复…" : "恢复会话"}</button></div>}
             {workbench.historyError && <div className="session-banner history-warning" role="status"><AlertCircle size={15} /><div><p>{workbench.historyError}</p></div></div>}
             </div>
-            <Transcript conversationKey={key} scrollPositions={transcriptPositions.current} thread={workbench.thread} running={available && workbench.ready && !!workbench.activeTurn} older={() => void workbench.older()} hasOlder={!!workbench.olderCursor} loading={workbench.opening} offline={!available} onReference={openReference} onImplementPlan={canCompose && planPreset ? onImplementPlan : undefined} />
+            <Transcript conversationKey={key} scrollPositions={transcriptPositions.current} thread={workbench.thread} running={available && workbench.ready && !!workbench.activeTurn} older={() => void workbench.older()} hasOlder={!!workbench.olderCursor} loading={workbench.opening} offline={!available} onReference={openReference} onImplementPlan={canCompose && planPreset ? onImplementPlan : undefined}
+              hit={workbench.historyHit} returnToLatest={() => { if (workbench.selected) void workbench.open(workbench.selected, !!workbench.thread?.relayArchived); }}
+              loadItems={workbench.loadTurnItems} loadOutput={workbench.loadItemOutput} />
             {workbench.ready && !workbench.opening && !!approvalForThread.length && mobile && <button className="mobile-approval-prompt" onClick={() => setApprovalSheetKey(approvalScope)}><ShieldCheck size={19} /><span>{approvalForThread.length} 项待处理审批</span><ChevronRight size={18} /></button>}
             {workbench.ready && !workbench.opening && !!approvalForThread.length && !mobile && <div className="approvals-container">{approvalForThread.map(request => <Approval request={request} key={request.id} deviceName={deviceName} resolve={workbench.resolve} />)}</div>}
-            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={cwd} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} /><div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "加入消息队列" : "发送消息"} title={queueing ? "加入队列 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
+            {!workbench.thread.relayArchived && <div className="composer-container">{workbench.commandBusy && <div className="composer-command-status" role="status"><Loader2 size={14} className="spin" />{workbench.commandBusy}</div>}{workbench.thread.goal && <div className="composer-goal"><span><strong>目标 · {goalLabel(workbench.thread.goal.status)}</strong><small>{workbench.thread.goal.objective}</small></span><button className="secondary small" disabled={!canCompose} onClick={() => { void executeSlash(commands.find(command => command.id === "goal")!, true); }}>管理目标</button></div>}<MessageQueue items={workbench.queue} paused={workbench.queuePaused} available={canCompose} canEdit={editingQueue === null && !draft.length} onEdit={id => { void editQueued(id); }} onRemove={id => { void workbench.removeQueued(id); }} onResume={workbench.resumeQueue} /><div className={`composer ${!canCompose ? "disabled" : ""}`}><MentionComposer key={key} compact={mobile} device={deviceId} threadId={workbench.thread.relayDraft ? "" : workbench.selected || ""} cwd={cwd} deviceName={deviceName} enabled={canCompose && !modalOpen && !sidebarOverlay && !inspectorDrawer} readOnly={editingQueue === key} draft={draftState} onChange={value => { if (editingQueueRef.current !== key) setDrafts(previous => ({ ...previous, [key]: value })); }} inputRef={composer} commands={commands} commandError={promptCatalog.device === deviceId ? promptCatalog.error : undefined} onCommand={command => { void executeSlash(command); }} onTogglePlan={togglePlan} onSend={() => void send()} placeholder={canCompose ? queueing ? "添加待发消息…" : workbench.mode === "plan" ? "描述计划…" : "发送消息…" : workbench.commandBusy ? workbench.commandBusy : !available ? "离线草稿…" : workbench.opening ? "正在接续，可编辑草稿…" : workbench.resumeError ? "未接续，可编辑草稿…" : "草稿…"} />{(steerTurnId || workbench.steering) && <div className="composer-steering"><button type="button" className="secondary small" disabled={!canSteer} onClick={() => void steerMessage()}>{workbench.steering ? "正在追加…" : "追加到当前回合"}</button></div>}<div className="composer-bottom">{!mobile ? composerSelectors : <button className="composer-option-trigger" disabled={!canCompose} onClick={() => setComposerOptions(true)}><span>{workbench.mode === "plan" ? "计划 · " : ""}{modelLabel}</span><ChevronDown size={14} /></button>}<div className="composer-actions"><ContextUsage usage={workbench.thread.tokenUsage} />{workbench.activeTurn && <button className="stop-button" aria-label="停止当前回合" onClick={() => void workbench.stop()} disabled={!available || !workbench.ready || workbench.opening}><Square size={12} fill="currentColor" />停止</button>}<button className="send-button" aria-label={queueing ? "排到下一轮" : "发送消息"} title={queueing ? "排到下一轮 (Enter)" : "发送消息 (Enter)"} disabled={!canCompose || workbench.steering || !draft.trim()} onClick={() => void send()}><ArrowUp size={19} /></button></div></div></div></div>}</> : workbench.selected && workbench.opening ? <div className="center-state"><Loader2 className="spin" size={26} /><p>正在读取会话…</p></div> : <div className="welcome">
               <div className="welcome-actions">
                 <button className="primary" disabled={!available || workbench.environment?.installed === false || signedOut} onClick={() => beginNewThread()}><Plus size={16} />新建会话</button>
               </div>
@@ -674,7 +687,13 @@ export default function App() {
     {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
     {pairDialog && <PairDialog key={pairDialog.id} initialUri={pairDialog.initialUri} snapshot={snapshot} close={() => setDialog(current => current === pairDialog ? null : current)} changed={refresh} />}
     {dialog === "settings" && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}
-    {dialog === "diagnostics" && <DiagnosticsDialog snapshot={snapshot} close={() => setDialog(null)} />}
+    {dialog === "diagnostics" && <DiagnosticsDialog snapshot={snapshot} codexVersion={workbench.environment?.codexVersion} close={() => setDialog(null)} />}
+    {dialog === "search-body" && <ThreadSearch key={deviceId} device={deviceId} deviceName={deviceName} initialTerm={workbench.search} close={() => setDialog(null)} select={(thread, archived, hit) => {
+      setDialog(null);
+      setError("");
+      setMobilePage("conversation");
+      void workbench.open(thread.id, archived, { hit, summary: thread });
+    }} />}
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
     {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />两台电脑安装 Relay 和 Codex，并分别完成本机登录。</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
     {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => { void copyText(reference.href).then(() => setReferenceCopied(true)).catch(error => setError(message(error))); }}>{referenceCopied ? "已复制引用地址" : "复制引用地址"}</button>}><div className="settings-group"><div className="info-row"><span>类型</span><strong className="info-value">{referenceKind(reference.href) === "thread" ? "会话" : referenceLabels[referenceKind(reference.href) || ""] || "资源"}</strong></div><div className="info-row"><span>地址</span><span className="info-value mono">{reference.href}</span></div></div></Modal>}

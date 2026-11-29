@@ -100,7 +100,7 @@ async fn main()->Result<()> {
                         "turn/interrupt"=>{let mut d=data.lock().await;d.active=None;json!({})},
                         _=>json!({}),
                     };
-                    remote::send(&transport.outgoing,&mut send,&Control::Response{id,result:Some(response),error:None}).await?;
+                    remote::send(&transport.outgoing,&mut send,&Control::Response{id,result:Some(response),error:None,rpc_error:None}).await?;
                 }
                 let _=config;
                 Ok(())

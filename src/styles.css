@@ -143,6 +143,18 @@ small { font-size: 12px; }
 .search-box { display: flex; align-items: center; gap: 8px; min-height: var(--control-height); margin: 0 12px 12px; border: 1px solid var(--line); border-radius: 7px; background: var(--mix-surface-70-transparent, color-mix(in srgb,var(--surface) 70%,transparent)); padding: 8px; color: var(--secondary); }
 .search-box:focus-within { border-color: var(--mix-blue-50-transparent, color-mix(in srgb,var(--blue) 50%,transparent)); box-shadow: 0 0 0 2px var(--blue-soft); }
 .search-box input { width: 100%; background: none; border: 0; outline: 0; min-width: 0; font-size: 14px; }
+.body-search-trigger { flex: none; white-space: nowrap; }
+.body-search-form { display: grid; gap: 10px; margin-bottom: 16px; }
+.body-search-form label { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 13px; }
+.body-search-input { display: flex; gap: 8px; }
+.body-search-input input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--surface); color: inherit; }
+.body-search-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.body-search-results { display: grid; gap: 8px; }
+.body-search-results > .secondary { justify-self: start; }
+.body-search-result { display: grid; gap: 4px; width: 100%; text-align: left; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; overflow-wrap: anywhere; }
+.body-search-result:hover, .body-search-result:focus-visible { background: var(--surface-muted); }
+.body-search-result span { white-space: pre-wrap; color: var(--secondary); }
+.body-search-result mark { background: var(--warning-soft); color: var(--warning); }
 input::placeholder,textarea::placeholder { color: var(--tertiary); }
 .thread-list { overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 16px; flex: 1; min-height: 80px; }
 .thread-list :focus-visible, .archived-thread-list :focus-visible { outline-offset: -3px; }
@@ -235,6 +247,9 @@ input::placeholder,textarea::placeholder { color: var(--tertiary); }
 .transcript { flex: 1; min-height: 80px; overflow-y: auto; overflow-x: hidden; padding: var(--space-4) var(--scroll-inset) var(--space-6); scroll-behavior: auto; overscroll-behavior: contain; scrollbar-gutter: stable both-edges; }
 .transcript-inner { width: 100%; max-width: var(--content-width); margin: 0 auto; }
 .turn { margin-bottom: 16px; min-width: 0; }
+.transcript-search-hit { outline: 2px solid var(--blue); outline-offset: 3px; border-radius: 10px; }
+.history-item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.history-item-actions [role="alert"] { overflow-wrap: anywhere; color: var(--error); }
 .turn-process { margin: 16px 0; border-bottom: 1px solid var(--line); }
 .turn-process-summary { display: flex; align-items: center; gap: 7px; min-height: 38px; padding: 9px 0; color: var(--secondary); font-size: 13px; line-height: 1.6; cursor: pointer; list-style: none; border-radius: 4px; }
 .turn-timing { display: inline-flex; align-items: center; gap: 4px; color: var(--secondary); font-size: var(--font-caption); font-weight: 400; white-space: nowrap; }
@@ -422,6 +437,7 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .composer-selectors select { border: 1px solid var(--line); background: var(--surface-muted); border-radius: 6px; padding: 6px 8px; height: var(--control-height); min-width: 0; font-size: var(--font-control); max-width: min(260px,100%); color: var(--text); text-overflow: ellipsis; }
 .composer-selectors select:focus-visible { outline: 2px solid var(--blue); outline-offset: 2px; }
 .composer-actions { display: flex; align-items: center; gap: 8px; }
+.composer-steering { display: flex; justify-content: flex-end; grid-column: 1/-1; }
 .context-usage { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 30px; height: var(--control-height); flex-shrink: 0; color: var(--secondary); border-radius: 6px; outline-offset: 2px; }
 .context-usage.is-full { color: var(--warning); }
 .context-usage-track { opacity: .22; }
