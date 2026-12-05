@@ -1,4 +1,4 @@
-use crate::{model::{terminal_turn_status, CodexRpcError, APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::{PendingRequests, ReplyError}};
+use crate::{model::{conflicting_turn_ids, terminal_turn_status, CodexRpcError, APPROVAL_RESOLVED, CODEX_REQUEST_RESOLVED}, pending::{PendingRequests, ReplyError}};
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}, sync::{Arc, Mutex as StdMutex, OnceLock}, time::Duration};
@@ -518,8 +518,8 @@ impl Client {
     }
     fn complete_turn(&self, thread: &str, turn_id: Option<&str>) {
         let mut active = lock(&self.active);
-        if let (Some(ActiveTurn::Running(Some(running))), Some(completed)) = (active.get(thread), turn_id) {
-            if running != completed { return; }
+        if matches!(active.get(thread), Some(ActiveTurn::Running(running)) if conflicting_turn_ids(running.as_deref(), turn_id)) {
+            return;
         }
         active.remove(thread);
     }

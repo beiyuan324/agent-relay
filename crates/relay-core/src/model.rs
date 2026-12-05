@@ -6,6 +6,10 @@ pub const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 pub const APPROVAL_RESOLVED: &str = "relay/approvalResolved";
 pub(crate) const CODEX_REQUEST_RESOLVED: &str = "serverRequest/resolved";
 
+pub(crate) fn conflicting_turn_ids(active: Option<&str>, completed: Option<&str>) -> bool {
+    matches!((active, completed), (Some(active), Some(completed)) if active != completed)
+}
+
 pub(crate) fn terminal_turn_status(turn: &Value) -> Option<&str> {
     turn["status"].as_str().filter(|status| matches!(*status, "completed" | "failed" | "interrupted"))
 }

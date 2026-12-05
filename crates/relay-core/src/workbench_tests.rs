@@ -190,6 +190,34 @@ async fn native_queue_publishes_pauses_for_execution_events() {
 }
 
 #[tokio::test]
+async fn a_completion_only_changes_the_queue_of_the_matching_turn() {
+    let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
+    let queue_key = key("peer", "thread");
+    bench.enqueue("peer".into(), json!({"id":"thread"}), item("queued"), None).await.unwrap();
+    for (method, id, status) in [
+        ("turn/started", "current", "inProgress"),
+        ("turn/completed", "previous", "failed"),
+        ("turn/completed", "current", "interrupted"),
+    ] {
+        bench.observe(AppEvent::Codex {
+            device: "peer".into(),
+            message: json!({"method": method, "params": {"threadId": "thread", "turn": {"id": id, "status": status}}}),
+        }).await.unwrap();
+
+        let state = bench.state.lock().await;
+        let session = state.session("peer", "thread").unwrap();
+        if status == "interrupted" {
+            assert!(!session.is_running());
+            assert_eq!(state.snapshot.queues[&queue_key].paused.as_deref(), Some("当前回合已停止，队列已暂停"));
+        } else {
+            assert!(matches!(&session.activity, TurnActivity::Running(Some(id)) if id == "current"));
+            assert_eq!(session.sequence, 1);
+            assert!(state.snapshot.queues[&queue_key].paused.is_none());
+        }
+    }
+}
+
+#[tokio::test]
 async fn device_events_only_modify_their_own_session_state() {
     let bench = Workbench::new(Host::new(Settings::default()), None).unwrap();
     let device = "电脑\"一";

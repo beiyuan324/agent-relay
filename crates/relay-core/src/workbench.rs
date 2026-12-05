@@ -1,4 +1,4 @@
-use crate::{host::Host, model::terminal_turn_status, storage, AppEvent, APPROVAL_RESOLVED};
+use crate::{host::Host, model::{conflicting_turn_ids, terminal_turn_status}, storage, AppEvent, APPROVAL_RESOLVED};
 use anyhow::{anyhow, ensure, Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -413,9 +413,14 @@ impl Workbench {
                         let session = state.session_mut(&device, thread);
                         let reason = match method {
                             "turn/started" | "turn/completed" | "thread/status/changed" => {
+                                let turn_id = params["turn"]["id"].as_str();
+                                if method == "turn/completed" && matches!(&session.activity,
+                                    TurnActivity::Running(active) if conflicting_turn_ids(active.as_deref(), turn_id)) {
+                                    return Ok(());
+                                }
                                 session.sequence += 1;
                                 if method == "turn/started" {
-                                    session.activity = TurnActivity::Running(params["turn"]["id"].as_str().map(str::to_owned));
+                                    session.activity = TurnActivity::Running(turn_id.map(str::to_owned));
                                 } else if method == "thread/status/changed" && params["status"]["type"] == "active" {
                                     if !session.is_running() { session.activity = TurnActivity::Running(None); }
                                 } else {
