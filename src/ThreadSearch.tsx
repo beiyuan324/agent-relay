@@ -1,13 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { call } from "./api";
 import { Modal } from "./Modal";
 import { message, threadTitle } from "./presentation";
 import type { Json } from "./relay-types";
-import { historyCursor, type SearchHit } from "./thread-history";
-
-type ThreadMatch = { thread: Json; snippet: string };
-type Occurrence = SearchHit & { snippet: string; snippetMatchRange?: { start: number; end: number } };
-type SearchPage<T> = { data: T[]; nextCursor: string | null };
+import { searchOccurrences, searchThreads, type Occurrence, type SearchHit, type SearchPage } from "./thread-history";
 
 function useSearchPage<T>(load: (cursor: string | null) => Promise<SearchPage<T>>) {
   const [rows, setRows] = useState<T[]>([]);
@@ -22,19 +17,22 @@ function useSearchPage<T>(load: (cursor: string | null) => Promise<SearchPage<T>
     let busy = false;
     const seen = new Set<string>();
     reload.current = async cursor => {
-      if (busy) return;
+      if (!current || busy) return;
       busy = true;
+      if (cursor === null) seen.clear();
       setLoading(true);
       setError("");
       try {
-        const page = await read.current(cursor);
+        const { data, nextCursor } = await read.current(cursor);
         if (!current) return;
-        if (!Array.isArray(page.data)) throw new Error("Codex 返回了无效的搜索结果");
-        const next = historyCursor(page.nextCursor, cursor);
-        if (next && seen.has(next)) throw new Error("Codex 返回了重复的搜索游标");
-        if (next) seen.add(next);
-        setRows(previous => cursor ? [...previous, ...page.data] : page.data);
-        setNext(next);
+        setRows(previous => cursor ? [...previous, ...data] : data);
+        if (nextCursor && seen.has(nextCursor)) {
+          setNext(null);
+          setError("Codex 返回了重复的搜索游标");
+        } else {
+          if (nextCursor) seen.add(nextCursor);
+          setNext(nextCursor);
+        }
       } catch (failure) {
         if (current) setError(message(failure));
       } finally {
@@ -80,27 +78,28 @@ export function ThreadSearch({ device, deviceName, initialTerm, close, select }:
   const input = useRef<HTMLInputElement>(null);
   const [text, setText] = useState(initialTerm.slice(0, 512));
   const [archived, setArchived] = useState(false);
-  const [query, setQuery] = useState(initialTerm.slice(0, 512).trim());
+  const [submitted, setSubmitted] = useState(() => ({ term: text.trim(), revision: 0 }));
+  const query = submitted.term;
   const [thread, setThread] = useState<Json | null>(null);
   return <Modal title="搜索对话正文" subtitle={deviceName} close={close} initialFocus={input} wide>
     <form className="body-search-form" onSubmit={event => {
       event.preventDefault();
       setThread(null);
-      setQuery(text.trim());
+      setSubmitted(previous => ({ term: text.trim(), revision: previous.revision + 1 }));
     }}>
       <div className="body-search-input"><input ref={input} type="search" aria-label="搜索对话正文" placeholder="输入消息中的文字" value={text} maxLength={512} onChange={event => setText(event.target.value)} /><button type="submit" className="primary" disabled={!text.trim()}>搜索</button></div>
       <label><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setThread(null); }} />在已归档会话中搜索</label>
     </form>
-    {query && <div hidden={!!thread}><SearchResults<ThreadMatch> key={JSON.stringify([query, archived])}
-      load={cursor => call<SearchPage<ThreadMatch>>(device, "thread/search", { searchTerm: query, archived, cursor, limit: 20 })}
+    {query && <div hidden={!!thread}><SearchResults key={JSON.stringify([archived, submitted.revision])}
+      load={cursor => searchThreads(device, query, archived, cursor)}
       empty="没有找到匹配的会话。"
       render={row => <button type="button" className="body-search-result" key={row.thread.id} onClick={() => setThread(row.thread)}><strong>{threadTitle(row.thread)}</strong><span>{row.snippet}</span></button>}
     /></div>}
     {thread && <section aria-label="会话内匹配消息">
       <div className="body-search-heading"><button type="button" className="secondary small" onClick={() => setThread(null)}>返回搜索结果</button><strong>{threadTitle(thread)}</strong><button type="button" className="secondary small" onClick={() => select(thread, archived)}>打开会话</button></div>
       {thread.historyMode === "legacy" ? <p>此会话使用旧式历史，无法定位到具体消息。</p>
-        : <SearchResults<Occurrence> key={JSON.stringify([query, thread.id])}
-          load={cursor => call<SearchPage<Occurrence>>(device, "thread/searchOccurrences", { threadId: thread.id, searchTerm: query, cursor, limit: 20 })}
+        : <SearchResults key={thread.id}
+          load={cursor => searchOccurrences(device, thread.id, query, cursor)}
           empty="没有可定位的消息匹配。"
           render={(row, index) => <button type="button" className="body-search-result" key={`${row.itemId}:${index}`} onClick={() => select(thread, archived, row)}><Snippet hit={row} /></button>}
         />}

@@ -2,7 +2,7 @@ import { call } from "./api";
 import { message } from "./presentation";
 import type { Json } from "./relay-types";
 
-export function historyCursor(value: unknown, previous: string | null): string | null {
+function historyCursor(value: unknown, previous: string | null): string | null {
   if (value == null) return null;
   if (typeof value !== "string" || !value) throw new Error("Codex 返回了无效的分页游标");
   if (previous === value) throw new Error("Codex 返回了重复的分页游标");
@@ -10,6 +10,23 @@ export function historyCursor(value: unknown, previous: string | null): string |
 }
 
 export interface SearchHit { turnId: string; itemId: string; turnCursor: string }
+type ThreadMatch = { thread: Json; snippet: string };
+export type Occurrence = SearchHit & { snippet: string; snippetMatchRange?: { start: number; end: number } };
+export type SearchPage<T> = { data: T[]; nextCursor: string | null };
+
+async function readSearchPage<T>(device: string, method: string, params: Json): Promise<SearchPage<T>> {
+  const page = await call<{ data?: unknown; nextCursor?: unknown } | null>(device, method, { ...params, limit: 20 });
+  if (!Array.isArray(page?.data)) throw new Error("Codex 返回了无效的搜索结果");
+  return { data: page.data, nextCursor: historyCursor(page.nextCursor, null) };
+}
+
+export function searchThreads(device: string, searchTerm: string, archived: boolean, cursor: string | null) {
+  return readSearchPage<ThreadMatch>(device, "thread/search", { searchTerm, archived, cursor });
+}
+
+export function searchOccurrences(device: string, threadId: string, searchTerm: string, cursor: string | null) {
+  return readSearchPage<Occurrence>(device, "thread/searchOccurrences", { threadId, searchTerm, cursor });
+}
 
 export async function readTurnPage(device: string, threadId: string, cursor: string | null, {
   summary = false,
