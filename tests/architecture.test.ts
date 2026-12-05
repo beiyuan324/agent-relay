@@ -19,19 +19,38 @@ function walk(node: ts.Node, visit: (node: ts.Node) => void) {
   node.forEachChild(child => walk(child, visit));
 }
 
+function moduleReferences(source: ts.SourceFile) {
+  const paths: string[] = [];
+  walk(source, node => {
+    let path: ts.Node | undefined;
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) path = node.moduleSpecifier;
+    else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) path = node.arguments[0];
+    else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) path = node.argument.literal;
+    if (path && ts.isStringLiteralLike(path)) paths.push(path.text);
+  });
+  return paths;
+}
+
+it("finds static, dynamic, and type-only dependencies", () => {
+  const source = ts.createSourceFile("fixture.ts", `
+    import type { Schema } from "./schema";
+    export { Model } from "./model";
+    const dialog = import("./dialog");
+    type Store = import("./store").Store;
+  `, ts.ScriptTarget.Latest);
+  expect(moduleReferences(source)).toEqual(["./schema", "./model", "./dialog", "./store"]);
+});
+
 it("keeps the frontend module graph acyclic", () => {
   const dependencies = new Map(modules.map(([file]) => [file, new Set<string>()]));
   const resolution = ts.createModuleResolutionCache(root, file => ts.sys.useCaseSensitiveFileNames ? file : file.toLowerCase(), project.options);
   for (const [file, source] of modules) {
-    walk(source, node => {
-      const path = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier
-        : ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword ? node.arguments[0] : undefined;
-      if (!path || !ts.isStringLiteralLike(path)) return;
-      const dependency = ts.resolveModuleName(path.text, source.fileName, project.options, ts.sys, resolution).resolvedModule;
-      if (!dependency) return;
+    for (const path of moduleReferences(source)) {
+      const dependency = ts.resolveModuleName(path, source.fileName, project.options, ts.sys, resolution).resolvedModule;
+      if (!dependency) continue;
       const target = sourcePath(dependency.resolvedFileName);
       if (dependencies.has(target)) dependencies.get(file)!.add(target);
-    });
+    }
   }
 
   const visited = new Set<string>();
@@ -117,17 +136,16 @@ it("keeps catalog, pagination, and goal reads in their owners", () => {
 });
 it("keeps shared UI and data types independent of native IPC and feature dialogs", () => {
   const platformImports = new Set(["@tauri-apps/api/core", "@tauri-apps/api/event", "@tauri-apps/plugin-clipboard-manager"]);
-  const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx", "composer-model.ts"]);
+  const pureState = new Set(["composer-model.ts", "workbench-state.ts"]);
+  const independent = new Set(["relay-types.ts", "presentation.ts", "Modal.tsx", "CommandDialog.tsx", ...pureState]);
   const crossings: string[] = [];
   for (const [file, source] of modules) {
-    walk(source, node => {
-      const path = ts.isImportDeclaration(node) || ts.isExportDeclaration(node) ? node.moduleSpecifier : undefined;
-      if (!path || !ts.isStringLiteralLike(path)) return;
-      const native = platformImports.has(path.text) && file !== "api.ts";
-      const feature = independent.has(file) && ["./Dialogs", "./api"].includes(path.text);
-      const modelState = file === "composer-model.ts" && ["react", "./workbench", "./native-workbench"].includes(path.text);
-      if (native || feature || modelState) crossings.push(`${file} → ${path.text}`);
-    });
+    for (const path of moduleReferences(source)) {
+      const native = platformImports.has(path) && file !== "api.ts";
+      const feature = independent.has(file) && ["./Dialogs", "./api"].includes(path);
+      const state = pureState.has(file) && ["react", "./workbench", "./native-workbench", "./conversation-cache"].includes(path);
+      if (native || feature || state) crossings.push(`${file} → ${path}`);
+    }
   }
   expect(crossings).toEqual([]);
 });

@@ -12,7 +12,6 @@ import { readModelCatalog } from "./executor-catalog";
 import { useConversationCache } from "./conversation-cache";
 import { ThreadGoals } from "./thread-goals";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
-export { applyEvent } from "./workbench-state";
 
 interface ComposerOptions {
   modelChoice?: ComposerModelChoice;

@@ -40,6 +40,26 @@ flowchart LR
 | Workers | `workers/relay/src/index.ts` 的 `fetch` 路由、`RelayRoom` 负责隧道注册、转发和排队 | Durable Object 的 WebSocket attachment、storage 和 alarm 支持休眠恢复。隧道帧由 `tunnel.rs` 消费，端到端身份验证由客户端完成。 |
 | 工具链 | Vite/TypeScript/Vitest、Cargo workspace、Tauri/Gradle、Wrangler、GitHub Actions | 前端、Rust 和 Worker 验证有独立入口。Android SDK、Build Tools 和 NDK 版本由 Gradle 工程的 `toolchain.properties` 定义。Windows 和 Android 安装包由各自流程签名，发布契约包括版本、文件名、签名和清单。 |
 
+## 前端工作台的依赖方向
+
+```mermaid
+flowchart LR
+  App["App"] --> Workbench["工作台编排"]
+  App --> Search["正文搜索界面"]
+  App --> Snapshot["应用快照与更新适配器"]
+  Workbench --> Session["会话列表、历史和目标"]
+  Workbench --> Cache["对话缓存"]
+  Workbench --> Queue["原生工作台适配器"]
+  Search --> Session
+  Cache --> State["纯状态转换"]
+  Session --> API["api.ts · Tauri IPC"]
+  Snapshot --> API
+  Queue --> API
+  State --> Types["边界类型"]
+```
+
+仓库使用 AST 检查前端依赖循环、状态层依赖方向和 IPC／RPC 的入口。前端、Rust、Android、Worker 分别验证协议对应的投影和适配行为。列在任务池中的兼容路径用于核查哪些相似实现仍承担不同平台或版本的契约。
+
 ## 状态所有权
 
 | 状态 | 权威来源 | 界面或持久化投影 |
