@@ -191,8 +191,18 @@ input::placeholder,textarea::placeholder { color: var(--tertiary); }
 .list-feedback[role="alert"] strong { color: var(--error); }
 .list-feedback[role="alert"] p,.view-state .state-detail,.view-state p[role="alert"] { max-height: 7em; overflow-y: auto; white-space: pre-wrap; }
 .list-loading { padding: 20px; display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--secondary); font-size: 13px; }
-.approval-nav { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; margin: 0 var(--list-gutter) var(--space-3); background: var(--warning-soft); color: var(--warning); border-radius: 6px; font-size: 12px; }
-.approval-nav svg:last-child { margin-left: auto; }
+.inbox-nav { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 8px 12px; margin: 0 var(--list-gutter) var(--space-3); background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 6px; font-size: 12px; }
+.inbox-nav svg:last-child { margin-left: auto; }
+.inbox-nav small { color: var(--warning); }
+.inbox-group + .inbox-group { margin-top: 20px; }
+.inbox-group h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 14px; }
+.inbox-group small { color: var(--secondary); font-weight: normal; }
+.inbox-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; color: var(--warning); }
+.inbox-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 6px; text-align: left; overflow-wrap: anywhere; }
+.inbox-row + .inbox-row { margin-top: 6px; }
+.inbox-row:hover:not(:disabled) { background: var(--surface); }
+.inbox-row span { display: grid; gap: 4px; }
+.inbox-row svg { flex-shrink: 0; }
 
 .workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-toolbar { height: var(--toolbar-height); min-height: var(--toolbar-height); display: flex; align-items: center; justify-content: space-between; padding: 0 var(--content-gutter); gap: 12px; border-bottom: 1px solid var(--line); background: var(--surface); }

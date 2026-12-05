@@ -2,6 +2,18 @@ import type { Json } from "./relay-types";
 
 export const isThreadApproval = (request: Json, threadId: string | null) => !request.params?.threadId || request.params.threadId === threadId;
 
+export function approvalLabel(method: string): string {
+  switch (method) {
+    case "item/tool/requestUserInput":
+    case "tool/requestUserInput": return "Codex 需要你的补充";
+    case "item/commandExecution/requestApproval": return "命令需要你的确认";
+    case "item/fileChange/requestApproval": return "文件变更需要你的确认";
+    case "item/permissions/requestApproval": return "申请额外权限";
+    case "mcpServer/elicitation/request": return "工具需要你的确认";
+    default: return "收到未支持的审批请求";
+  }
+}
+
 export interface ApprovalChoice { decision: unknown; label: string; primary: boolean }
 export function approvalChoices(request: Json): ApprovalChoice[] {
   const available: unknown[] = request.method === "item/commandExecution/requestApproval" && Array.isArray(request.params?.availableDecisions)

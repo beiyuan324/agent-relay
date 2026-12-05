@@ -32,16 +32,6 @@ export function pruneCache(cache: Record<string, Json>, protectedKey: string | R
   return evicted.size ? Object.fromEntries(entries.filter(([key]) => !evicted.has(key))) : cache;
 }
 
-export interface ApprovalUpdate { sequence: number; request?: Json }
-export function mergeApprovals(snapshot: Json[], updates: Map<string, ApprovalUpdate>, since: number): Json[] {
-  const requests = new Map(snapshot.map(request => [String(request.id), request]));
-  for (const [id, update] of updates) {
-    if (update.sequence <= since) continue;
-    if (update.request) requests.set(id, update.request);
-    else requests.delete(id);
-  }
-  return [...requests.values()];
-}
 
 export function applyEvent(previous: Json, event: Json, receivedAt = Date.now()): Json {
   const method = event.method as string;

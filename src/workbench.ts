@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { message } from "./presentation";
 import { call } from "./api";
 import type { CollaborationMode, ComposerModelChoice, Json, MessageOptions, RelayEvent } from "./relay-types";
 import { referenceInput, type ComposerDraft } from "./mentions";
 import { useNativeWorkbench, type DraftTransition, type NativeWorkbenchSnapshot } from "./native-workbench";
 import { isThreadApproval } from "./approvals";
+import { usePendingApprovals } from "./pending-approvals";
 import { useProjectCatalog } from "./project-catalog";
 import { useThreadList } from "./thread-list";
 import { mergeHistoryItems, readItemOutput, readSearchHit, readThreadHistory, readTurnItems, readTurnPage, type SearchHit } from "./thread-history";
 import { readModelCatalog } from "./executor-catalog";
 import { useConversationCache } from "./conversation-cache";
 import { ThreadGoals } from "./thread-goals";
-import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
+import { deviceKey as keyOf, mergeLive } from "./workbench-state";
 
 interface ComposerOptions {
   modelChoice?: ComposerModelChoice;
@@ -80,17 +81,18 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     commandLocks.current = next;
     setCommandState(next);
   }, []);
-  const [requests, setRequests] = useState<Record<string, Json[]>>({});
+  const reachable = useMemo(() => availableDevices ?? new Set(available ? [device] : []), [availableDevices, available, device]);
+  const approvals = usePendingApprovals(reachable);
+  const { update: updateApproval, invalidate: invalidateApprovals, refresh: refreshApprovals } = approvals;
   const [search, setSearch] = useState("");
   const [opening, setOpening] = useState(false);
 
   const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [environmentRevision, setEnvironmentRevision] = useState(0);
-  const { catalog: projectCatalog, loading: projectsLoading, error: projectsError, refresh: refreshProjects } = useProjectCatalog(device, available);
+  const { catalog: projectCatalog, catalogs: projectCatalogs, loading: projectsLoading, error: projectsError, refresh: refreshProjects } = useProjectCatalog(device, available);
   const refreshTargets = useRef(new Set<string>());
   const active = useRef({ device, selected, available, archiveExpanded });
   active.current = { device, selected, available, archiveExpanded };
-  const approvalUpdates = useRef<Record<string, Map<string, ApprovalUpdate>>>({});
   const sequence = useRef(0);
   const selection = useRef<Record<string, { id: string; archived: boolean }>>({});
   const previousDevice = useRef(device);
@@ -143,21 +145,11 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const loadGoal = goals.load;
 
   useEffect(() => {
-    const reachable = availableDevices || new Set(available ? [device] : []);
     const offline = [...currentSessions.current].filter(([key, session]) => session.ready && !reachable.has(JSON.parse(key)[0]));
     if (offline.length) updateSessions(next => {
       for (const [key, session] of offline) next.set(key, { ...session, ready: false });
     });
-  }, [availableDevices, device, available, updateSessions]);
-
-  const updateApproval = useCallback((target: string, id: string, request?: Json) => {
-    approvalUpdates.current[target]?.set(id, { sequence: ++sequence.current, request });
-    setRequests(previous => {
-      const requests = (previous[target] || []).filter(row => String(row.id) !== id);
-      if (request) requests.push(request);
-      return { ...previous, [target]: requests };
-    });
-  }, []);
+  }, [reachable, updateSessions]);
 
   function projectThreadPage(target: string, rows: Json[], term: string, archived: boolean) {
     for (const thread of rows) {
@@ -199,11 +191,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     let stopped = false;
     const target = device;
     const refresh = refreshTargets.current.delete(target);
-    const pendingStartedAt = sequence.current;
     const generation = processEpoch.current[target] || 0;
     const current = () => !stopped && generation === (processEpoch.current[target] || 0);
-    const pendingUpdates = new Map<string, ApprovalUpdate>();
-    approvalUpdates.current[target] = pendingUpdates;
+    void refreshApprovals(target);
     const restore = selection.current[device];
     if (restore) void open(restore.id, restore.archived, { preserveHistory: !changedDevice && historyHitKey.current !== keyOf(target, restore.id) });
     void Promise.allSettled([
@@ -211,20 +201,14 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         if (current()) setExecutor({ device: target, environment: result });
       }),
       readModelCatalog(target, current).then(rows => { if (current()) setModels(rows); }),
-      call(target, "relay/pending").then(result => {
-        if (current()) setRequests(previous => ({ ...previous, [target]: mergeApprovals(result.requests || [], pendingUpdates, pendingStartedAt) }));
-      }).finally(() => { if (approvalUpdates.current[target] === pendingUpdates) delete approvalUpdates.current[target]; }),
     ]).then(results => {
       if (current()) {
         const failure = results.find(result => result.status === "rejected");
         if (failure?.status === "rejected") onErrorRef.current(message(failure.reason));
       }
     });
-    return () => {
-      stopped = true;
-      if (approvalUpdates.current[target] === pendingUpdates) delete approvalUpdates.current[target];
-    };
-  }, [device, available, environmentRevision, flushEvents, updateSessions]);
+    return () => { stopped = true; };
+  }, [device, available, environmentRevision, flushEvents, refreshApprovals, updateSessions]);
 
   const open = useCallback(async (id: string, archivedHint?: boolean, options: { preserveHistory?: boolean; hit?: SearchHit; summary?: Json } = {}) => {
     const target = active.current.device;
@@ -392,13 +376,18 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   }
 
   const event = useCallback((event: RelayEvent) => {
+    if (event.type === "deviceRemoved") { invalidateApprovals(event.id); return; }
+    if (event.type === "device") {
+      if (event.device.state !== "connected" || !event.device.peerSharing) invalidateApprovals(event.device.id);
+      return;
+    }
     if (event.type !== "codex") return;
     const target = event.device;
     const value = event.message;
     const p = value.params || {};
     if (value.method === "relay/codexExited") {
       flushEvents();
-      delete approvalUpdates.current[target];
+      invalidateApprovals(target);
       processEpoch.current[target] = (processEpoch.current[target] || 0) + 1;
       for (const key of Object.keys(commandLocks.current)) if (JSON.parse(key)[0] === target) updateCommand(key);
       for (const key of Object.keys(liveTurns.current)) if (JSON.parse(key)[0] === target) delete liveTurns.current[key];
@@ -424,7 +413,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         const id = active.current.selected;
         if (!id || !newThreads.current[keyOf(target, id)]?.relayDraft) setPermissions(null);
       }
-      setRequests(previous => ({ ...previous, [target]: [] }));
       setCache(previous => Object.fromEntries(Object.entries(previous).map(([key, thread]) => {
         if (JSON.parse(key)[0] !== target || thread.relayDraft) return [key, thread];
         return [key, { ...thread, interrupted: true, turns: (thread.turns || []).map((turn: Json) => turn.status === "inProgress" ? { ...turn, status: "interrupted", relayTiming: { ...turn.relayTiming, completedAtMs: endedAt } } : turn) }];
@@ -437,7 +425,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       return;
     }
     if (value.method === "relay/approvalResolved") {
-      updateApproval(target, p.id);
+      updateApproval(target, String(p.id));
       return;
     }
     if (value.method === "project/changed" || value.method === "thread/project/updated") {
@@ -503,7 +491,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, goals, updateApproval, updateCommand, updateSessions]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, goals, invalidateApprovals, updateApproval, updateCommand, updateSessions]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -517,7 +505,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (queue?.items.some(item => item.status === "sending")) return "正在发送消息";
     if (queue?.items.length) return "请先处理此会话的待发消息";
     if (current.status?.type === "active" || (current.turns || []).some((turn: Json) => turn.status === "inProgress")) return "请等待当前任务结束后归档";
-    if ((requests[device] || []).some(request => request.params?.threadId === thread.id)) return "请先处理此会话的待办审批";
+    if (approvals.devices[device]?.requests.some(request => request.params?.threadId === thread.id)) return "请先处理此会话的待办审批";
     return "";
   };
   const changeArchive = async (thread: Json, archived: boolean): Promise<boolean> => {
@@ -643,7 +631,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (previousCommand) throw new Error(previousCommand.label);
     const startsWork = method === "thread/compact/start" || method === "review/start";
     if ((startsWork || method === "thread/fork") && (getQueues()[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
-    if (startsWork && (requests[target] || []).some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
+    if (startsWork && approvals.devices[target]?.requests.some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
     const operation: CommandLock = { token: Symbol(), label, phase: startsWork ? "startingTurn" : "reply" };
     updateCommand(key, operation);
@@ -772,8 +760,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (target !== current.device || !current.available || !current.selected || !currentSessions.current.get(keyOf(target, current.selected))?.ready) {
       throw new Error("请先成功接续当前会话，再处理审批");
     }
+    const generation = processEpoch.current[target];
     await call(target, "relay/approval", { id, result });
-    updateApproval(target, id);
+    if (processEpoch.current[target] === generation) updateApproval(target, String(id));
   };
   const older = async () => {
     if (!selected || !olderCursor || opening || !available) return;
@@ -838,7 +827,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const selectedQueue = selectedKey ? queues[selectedKey] : undefined;
   return {
     threads, selected, thread, draftKey,
-    models, environment, permissions, requests: requests[device] || [],
+    models, environment, permissions, requests: available ? approvals.devices[device]?.requests ?? [] : [],
+    approvals, queues, projectCatalogs,
+    inboxThread: (target: string, id: string) => cache[keyOf(target, id)] ?? (target === device
+      ? threads.find(thread => thread.id === id) ?? archivedThreads.find(thread => thread.id === id) : undefined),
     historyHit: historyHit?.key === selectedKey ? historyHit : null, loadTurnItems, loadItemOutput,
     projectCatalog, projectsLoading, projectsError,
     archivedThreads, archivedNextCursor, archivedLoading, archivedError, archiveExpanded, toggleArchive,

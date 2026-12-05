@@ -4,7 +4,7 @@ import { message } from "./presentation";
 import { EMPTY_PROJECT_CATALOG, projectCatalog, type ProjectCatalog } from "./projects";
 
 export function useProjectCatalog(device: string, available: boolean) {
-  const [snapshot, setSnapshot] = useState<{ device: string; value: ProjectCatalog }>({ device, value: EMPTY_PROJECT_CATALOG });
+  const [catalogs, setCatalogs] = useState<Partial<Record<string, ProjectCatalog>>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const invalidate = useRef<((device: string) => void) | null>(null);
@@ -23,8 +23,8 @@ export function useProjectCatalog(device: string, available: boolean) {
         try {
           const value = projectCatalog(await call(device, "relay/projects"));
           if (!stopped && !invalidated) {
-            setSnapshot(previous => previous.device === device && JSON.stringify(previous.value) === JSON.stringify(value)
-              ? previous : { device, value });
+            setCatalogs(previous => JSON.stringify(previous[device]) === JSON.stringify(value)
+              ? previous : { ...previous, [device]: value });
             setError("");
           }
         } catch (error) {
@@ -52,5 +52,5 @@ export function useProjectCatalog(device: string, available: boolean) {
   }, [device, available]);
 
   const refresh = useCallback((target: string) => invalidate.current?.(target), []);
-  return { catalog: snapshot.device === device ? snapshot.value : EMPTY_PROJECT_CATALOG, loading, error, refresh };
+  return { catalog: catalogs[device] ?? EMPTY_PROJECT_CATALOG, catalogs, loading, error, refresh };
 }

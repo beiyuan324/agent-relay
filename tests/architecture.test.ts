@@ -122,7 +122,7 @@ it("keeps catalog, pagination, and goal reads in their owners", () => {
     ["thread/turns/list", "thread-history.ts"], ["thread/items/list", "thread-history.ts"], ["thread/items/read", "thread-history.ts"],
     ["thread/search", "thread-history.ts"], ["thread/searchOccurrences", "thread-history.ts"],
     ["model/list", "executor-catalog.ts"], ["app/list", "executor-catalog.ts"], ["mcpServerStatus/list", "executor-catalog.ts"],
-    ["thread/goal/get", "thread-goals.ts"],
+    ["thread/goal/get", "thread-goals.ts"], ["relay/pending", "pending-approvals.ts"],
   ]);
   const crossings: string[] = [];
   for (const [file, source] of modules) {

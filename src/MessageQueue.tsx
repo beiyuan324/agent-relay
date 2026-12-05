@@ -1,7 +1,9 @@
 import { ListOrdered, Loader2, Pencil, Play, RotateCcw, X } from "lucide-react";
+import type { Ref } from "react";
 import type { QueuedMessage } from "./native-workbench";
 
-export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemove, onResume }: {
+export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemove, onResume, sectionRef }: {
+  sectionRef?: Ref<HTMLElement>;
   items: QueuedMessage[];
   paused?: string;
   available: boolean;
@@ -12,7 +14,7 @@ export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemo
 }) {
   if (!items.length) return null;
   const failed = items.some(item => item.status === "failed");
-  return <section className="message-queue" aria-label="待发消息">
+  return <section className="message-queue" aria-label="待发消息" ref={sectionRef} tabIndex={-1}>
     <div className="message-queue-heading">
       <ListOrdered size={14} /><strong>待发消息 <span>{items.length}</span></strong>
       {(paused || !available) && <span className="message-queue-hint" role="status">{paused || "等待连接"}</span>}

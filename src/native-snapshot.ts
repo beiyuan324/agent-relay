@@ -5,12 +5,14 @@ import type { Device, RelayEvent, Snapshot } from "./relay-types";
 
 export type RelayDisplayError = string | { device: string; message: string };
 
-export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { type: "codex" }>) => void, onError: (error: RelayDisplayError) => void) {
+export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { type: "codex" }>) => void, onError: (error: RelayDisplayError) => void,
+  onDeviceEvent?: (event: Extract<RelayEvent, { type: "device" | "deviceRemoved" }>) => void,
+) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
   const [startup, setStartup] = useState<"loading" | "ready" | { error: string }>(native ? "loading" : "ready");
   const start = useRef<(() => Promise<void>) | null>(null);
-  const callbacks = useRef({ onCodexEvent, onError });
-  callbacks.current = { onCodexEvent, onError };
+  const callbacks = useRef({ onCodexEvent, onError, onDeviceEvent });
+  callbacks.current = { onCodexEvent, onError, onDeviceEvent };
   const position = useRef(0);
   const current = useRef<Snapshot | null>(null);
   const lastRead = useRef(0);
@@ -62,6 +64,7 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
         const id = event.type === "device" ? event.device.id : event.id;
         const device = event.type === "device" ? event.device : null;
         deviceEvents.current.set(id, { position: ++position.current, device });
+        callbacks.current.onDeviceEvent?.(event);
         const previous = current.current;
         if (previous) {
           const devices = previous.devices.filter(row => row.id !== id);

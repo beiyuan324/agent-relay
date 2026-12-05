@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { applyEvent, mergeApprovals, mergeLive, pruneCache, retainedBytes } from "../src/workbench-state";
+import { applyEvent, mergeLive, pruneCache, retainedBytes } from "../src/workbench-state";
 
 describe("bounded session cache", () => {
   it("evicts least recently used sessions while protecting the selected session", () => {
@@ -33,10 +33,5 @@ describe("live history merge", () => {
     expect(merged.turns[0].status).toBe("completed");
     expect(merged.turns[0].items[0].text).toBe("hello world");
   });
-  it("merges approvals arriving or resolving during a snapshot", () => {
-    const added = { id: "new", method: "approval" };
-    expect(mergeApprovals([{ id: "old" }], new Map([
-      ["old", { sequence: 2 }], ["new", { sequence: 3, request: added }],
-    ]), 1)).toEqual([added]);
-  });
+
 });

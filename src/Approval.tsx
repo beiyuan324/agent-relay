@@ -2,7 +2,7 @@ import { useState } from "react";
 import { message } from "./presentation";
 import { ShieldCheck } from "lucide-react";
 import type { Json } from "./relay-types";
-import { approvalChoices, mcpFormContent, mcpFormFields, requestedPermissions, type FormAnswers } from "./approvals";
+import { approvalChoices, approvalLabel, mcpFormContent, mcpFormFields, requestedPermissions, type FormAnswers } from "./approvals";
 
 function details(value: unknown): string { return JSON.stringify(value, null, 2) || ""; }
 
@@ -34,7 +34,7 @@ export function Approval({ request, deviceName, resolve }: { request: Json; devi
     catch (error) { setError(message(error)); }
   };
   return <section className="approval-card" aria-label="待处理审批" aria-busy={busy}>
-    <div className="approval-heading"><ShieldCheck size={18} /><div><strong>{input ? "Codex 需要你的补充" : permissions ? "申请额外权限" : elicitation ? "工具需要你的确认" : known ? "需要你的确认" : "收到未支持的审批请求"}</strong><p>将在 {deviceName} 上继续{elicitation && p.serverName ? ` · ${p.serverName}` : ""}</p></div></div>
+    <div className="approval-heading"><ShieldCheck size={18} /><div><strong>{approvalLabel(method)}</strong><p>将在 {deviceName} 上继续{elicitation && p.serverName ? ` · ${p.serverName}` : ""}</p></div></div>
     {p.reason && <p>{p.reason}</p>}
     {p.command && <pre>{Array.isArray(p.command) ? p.command.join(" ") : p.command}</pre>}
     {p.cwd && <div className="micro muted">{p.cwd}</div>}

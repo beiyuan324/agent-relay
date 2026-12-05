@@ -7,10 +7,10 @@ import type { Json, Snapshot } from "../src/relay-types";
 const { ipc, mobileAction, subscribe } = vi.hoisted(() => ({ ipc: vi.fn(), mobileAction: vi.fn(), subscribe: vi.fn() }));
 vi.mock("../src/api", () => ({
   android: true, desktop: false, native: true, command: ipc, mobileAction, subscribeEvent: subscribe, copyText: vi.fn(),
-  call: async (_device: string, method: string, params: Json) => {
+  call: async (device: string, method: string, params: Json) => {
     if (method === "thread/resume") return { thread: { id: params.threadId, name: params.threadId === "first" ? "甲通知会话" : "乙通知会话" } };
     if (method === "relay/projects") return EMPTY_PROJECT_CATALOG;
-    if (method === "relay/pending") return { requests: approvals };
+    if (method === "relay/pending") return readApprovals(device);
     return { data: [], requests: [] };
   },
 }));
@@ -25,6 +25,8 @@ const first = { device: "peer", threadId: "first" };
 const second = { device: "peer", threadId: "second" };
 let signalResume: () => void;
 let approvals: Json[];
+let readApprovals: (device: string) => Promise<{ requests: Json[] }>;
+let relayEvent: (event: Json) => void;
 const snapshotReads = () => ipc.mock.calls.filter(([method]) => method === "snapshot").length;
 
 beforeEach(() => {
@@ -34,8 +36,10 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
   approvals = [];
-  subscribe.mockReset().mockImplementation(async (name: string, callback: () => void) => {
-    if (name === "relay:resume") signalResume = callback;
+  readApprovals = async () => ({ requests: approvals });
+  subscribe.mockReset().mockImplementation(async (name: string, callback: (event: Json) => void) => {
+    if (name === "relay:resume") signalResume = () => callback({});
+    if (name === "relay:event") relayEvent = callback;
     return () => {};
   });
   ipc.mockReset().mockImplementation(async (method: string) => {
@@ -103,6 +107,66 @@ it.each([false, true])("scopes the approval dialog to the notification's thread 
   expect(screen.getByText("乙通知会话")).toBeTruthy();
   if (openNewApproval) expect(within(dialog()!).getByText("second", { exact: true })).toBeTruthy();
   else expect(dialog()).toBeNull();
+});
+
+it("opens the exact approval when two devices return the same request and session IDs", async () => {
+  const secondDevice = { ...snapshot.devices[0], id: "other", peer: { id: "pc2", name: "第二台电脑", platform: "windows" } };
+  const original = ipc.getMockImplementation()!;
+  ipc.mockImplementation((...args) => args[0] === "snapshot"
+    ? Promise.resolve({ ...snapshot, devices: [...snapshot.devices, secondDevice] }) : original(...args));
+  readApprovals = async device => ({ requests: [{ id: "same", method: "item/commandExecution/requestApproval",
+    params: { threadId: "first", command: device, reason: device === "other" ? "乙审批原因" : "甲审批原因" } }] });
+  render(<App />);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务收件箱" })); });
+  const inbox = within(screen.getByRole("dialog", { name: "任务收件箱" }));
+  expect(inbox.getByText("甲审批原因")).toBeTruthy();
+  await act(async () => { fireEvent.click(inbox.getByRole("button", { name: /乙审批原因/ })); });
+  const approval = within(screen.getByRole("dialog", { name: "待处理审批" }));
+  expect(approval.getByText("other", { exact: true })).toBeTruthy();
+  expect(approval.queryByText("peer", { exact: true })).toBeNull();
+});
+
+it("retains offline queues and reports and retries only the failing device", async () => {
+  const disconnected = { ...snapshot.devices[0], id: "offline", state: "offline", peerSharing: false,
+    peer: { id: "pc2", name: "离线电脑", platform: "windows" } };
+  const original = ipc.getMockImplementation()!;
+  ipc.mockImplementation((...args) => {
+    if (args[0] === "snapshot") return Promise.resolve({ ...snapshot, devices: [...snapshot.devices, disconnected] });
+    if (args[0] === "workbench_snapshot") return Promise.resolve({ revision: 1, drafts: {}, draftThreads: {}, created: {}, queues: {
+      offlineQueue: { device: "offline", threadId: "saved", thread: { id: "saved" },
+        paused: "请确认发送结果", items: [{ id: "failed", status: "failed", error: "连接中断" }] },
+    } });
+    return original(...args);
+  });
+  const read = vi.fn().mockRejectedValue(new Error("远程读取失败"));
+  readApprovals = read;
+  render(<App />);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务收件箱" })); });
+  const inbox = within(screen.getByRole("dialog", { name: "任务收件箱" }));
+  expect(inbox.getByText("离线电脑")).toBeTruthy();
+  expect(inbox.getByRole<HTMLButtonElement>("button", { name: /1 条消息发送失败.*队列已暂停/ }).disabled).toBe(true);
+  expect(inbox.getByText(/远程读取失败/)).toBeTruthy();
+  read.mockClear().mockResolvedValue({ requests: [] });
+  await act(async () => { fireEvent.click(inbox.getByRole("button", { name: "重试此设备" })); });
+  expect(read).toHaveBeenCalledExactlyOnceWith("peer");
+  expect(inbox.queryByText(/远程读取失败/)).toBeNull();
+});
+
+it("discards a pending read when device sharing is suspended", async () => {
+  let finish!: (result: { requests: Json[] }) => void;
+  readApprovals = () => new Promise(resolve => { finish = resolve; });
+  render(<App />);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务收件箱" })); });
+  await act(async () => {
+    relayEvent({ type: "device", device: { ...snapshot.devices[0], peerSharing: false } });
+    finish({ requests: [{ id: "stale", method: "item/commandExecution/requestApproval", params: { reason: "旧审批" } }] });
+  });
+  const inbox = within(screen.getByRole("dialog", { name: "任务收件箱" }));
+  expect(inbox.queryByText("旧审批")).toBeNull();
+  expect(inbox.getByText("当前没有可访问的执行设备。")).toBeTruthy();
 });
 
 it("loads a newer invitation into the open pairing dialog", async () => {
