@@ -21,7 +21,10 @@ interface ComposerOptions {
 }
 
 type Session = { ready: boolean; resumeError?: string; historyError?: string };
-type CommandLock = { label: string; phase: "reply" | "startingTurn" | "runningTurn" };
+type CommandLock = { token: symbol; label: string; phase: "reply" | "startingTurn" | "runningTurn"; turnId?: string };
+
+const conflictingTurnIds = (active?: string, completed?: string) =>
+  active !== undefined && completed !== undefined && active !== completed;
 
 export function useWorkbench(device: string, available: boolean, onError: (error: string) => void, availableDevices?: ReadonlySet<string>) {
   const [archiveExpanded, setArchiveExpanded] = useState(false);
@@ -67,7 +70,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const steeringRequests = useRef(new Set<string>());
   const [, setSteeringRevision] = useState(0);
   const [permissions, setPermissions] = useState<Json | null>(null);
-  const [commandState, setCommandState] = useState<Record<string, CommandLock>>({});
+  const [commandState, setCommandState] = useState<Partial<Record<string, CommandLock>>>({});
   const commandLocks = useRef(commandState);
   const goalVersions = useRef<Record<string, number>>({});
   const goalReads = useRef(new Map<string, { session: Session; version: number; promise: Promise<Json> }>());
@@ -462,7 +465,15 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!id) return;
     const key = keyOf(target, id);
     const command = commandLocks.current[key];
-    if (value.method === "thread/closed" || (value.method === "turn/completed" && command && command.phase !== "reply")) updateCommand(key);
+    const turnId = typeof p.turn?.id === "string" ? p.turn.id : undefined;
+    if (value.method === "thread/closed") updateCommand(key);
+    else if (command && command.phase !== "reply") {
+      if (value.method === "turn/started" && turnId !== undefined && command.turnId === undefined) {
+        updateCommand(key, { ...command, turnId });
+      } else if (value.method === "turn/completed" && !conflictingTurnIds(command.turnId, turnId)) {
+        updateCommand(key);
+      }
+    }
     if (value.method === "thread/goal/updated" || value.method === "thread/goal/cleared") {
       goalVersions.current[key] = (goalVersions.current[key] ?? 0) + 1;
       setGoal(key, value.method === "thread/goal/cleared" ? null : p.goal);
@@ -478,7 +489,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     }
     if (value.method === "thread/status/changed" && p.status?.type === "active" && liveTurns.current[key]?.status !== "inProgress") delete liveTurns.current[key];
     if ((value.method === "turn/started" || value.method === "turn/completed") && (readCache(key) || getQueues()[key])) {
-      liveTurns.current[key] = { id: p.turn?.id, status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
+      const running = liveTurns.current[key];
+      if (value.method === "turn/started" || running?.status !== "inProgress" || !conflictingTurnIds(running.id, turnId)) {
+        liveTurns.current[key] = { id: turnId, status: p.turn?.status || (value.method === "turn/started" ? "inProgress" : "completed"), sequence: ++sequence.current };
+      }
     }
     if (value.method === "thread/closed" && archiveFlags.current[key] !== true) {
       if (currentSessions.current.has(key)) updateSessions(next => {
@@ -640,12 +654,13 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!id || current.device !== target || current.selected !== id || !current.available || !currentSessions.current.get(keyOf(target, id))?.ready) throw new Error("会话或设备已变化，请重新打开命令");
     const key = keyOf(target, id), thread = readCache(key);
     if (!thread || thread.relayDraft || thread.relayArchived) throw new Error("发送首条消息并接续会话后可执行此命令");
-    if (commandLocks.current[key]) throw new Error(commandLocks.current[key].label);
+    const previousCommand = commandLocks.current[key];
+    if (previousCommand) throw new Error(previousCommand.label);
     const startsWork = method === "thread/compact/start" || method === "review/start";
     if ((startsWork || method === "thread/fork") && (getQueues()[key]?.items.length || liveTurns.current[key]?.status === "inProgress" || thread.status?.type === "active" || (thread.turns || []).some((turn: Json) => turn.status === "inProgress"))) throw new Error("请等待当前回合结束并处理待发消息后执行此命令");
     if (startsWork && (requests[target] || []).some(request => isThreadApproval(request, id))) throw new Error("请先处理当前会话的待办审批");
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
-    const operation: CommandLock = { label, phase: startsWork ? "startingTurn" : "reply" };
+    const operation: CommandLock = { token: Symbol(), label, phase: startsWork ? "startingTurn" : "reply" };
     updateCommand(key, operation);
     const goalVersion = goalVersions.current[key] ?? 0;
     const generation = processEpoch.current[target] || 0;
@@ -692,15 +707,18 @@ export function useWorkbench(device: string, available: boolean, onError: (error
             return { ...previous, [key]: { ...thread, turns: updatedTurns } };
           });
         }
-        if (commandLocks.current[key] === operation) updateCommand(key, terminal ? undefined : { label, phase: "runningTurn" });
+        const command = commandLocks.current[key];
+        if (command?.token === operation.token) {
+          updateCommand(key, terminal ? undefined : { ...command, phase: "runningTurn", turnId: turn?.id ?? command.turnId });
+        }
       }
       return result;
     } catch (error) {
-      if (commandLocks.current[key] === operation) updateCommand(key);
+      if (commandLocks.current[key]?.token === operation.token) updateCommand(key);
       if (startsWork) pauseQueue(key, "命令结果尚未确认，请重新读取会话后继续队列");
       throw new Error(message(error) + "；若执行电脑的 Codex 版本不支持此命令，请先升级。");
     } finally {
-      if (!startsWork && commandLocks.current[key] === operation) updateCommand(key);
+      if (!startsWork && commandLocks.current[key]?.token === operation.token) updateCommand(key);
     }
   };
   const selectedKey = selected ? keyOf(device, selected) : null;

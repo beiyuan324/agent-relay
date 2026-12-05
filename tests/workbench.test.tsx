@@ -366,6 +366,38 @@ it.each([false, true])("releases the compaction lock when its turn completes (be
   expect(result.current.commandBusy).toBeUndefined();
 });
 
+it.each([false, true])("keeps the review lock when a different turn completes (before reply: %s)", async beforeReply => {
+  const reply = deferred(), original = rpc.getMockImplementation()!;
+  const turn = { id: "review", status: "inProgress", items: [] };
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "review/start") return reply.promise;
+    if (args[1] === "thread/turns/list") return { data: [] };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  let review!: Promise<Json>;
+  act(() => { review = result.current.runCommand("review/start"); });
+  const acknowledge = () => act(async () => { reply.resolve({ turn }); await review; });
+  if (beforeReply) act(() => {
+    result.current.event(event("turn/started", { threadId: "thread", turn }));
+  });
+  else await acknowledge();
+
+  act(() => {
+    result.current.event(event("turn/completed", { threadId: "thread", turn: { id: "previous", status: "completed" } }));
+  });
+  expect(result.current.commandBusy).toBe("正在审查代码…");
+  if (beforeReply) await acknowledge();
+  expect(result.current.commandBusy).toBe("正在审查代码…");
+
+  act(() => {
+    result.current.event(event("turn/completed", { threadId: "thread", turn: { ...turn, status: "completed" } }));
+  });
+  expect(result.current.commandBusy).toBeUndefined();
+});
+
 it.each([false, true])("releases the review lock on a terminal reply (start notification: %s)", async started => {
   const reply = deferred(), original = rpc.getMockImplementation()!;
   const turn = { id: "review", status: "failed", items: [] };
