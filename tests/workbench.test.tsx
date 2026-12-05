@@ -298,18 +298,19 @@ it("gives a goal notification priority over an in-flight change and read", async
   expect(result.current.thread?.goal).toBeNull();
 });
 
-it("rechecks the goal when a save reply belongs to an evicted conversation snapshot", async () => {
+it.each([false, true])("rechecks the goal when a save reply belongs to an evicted snapshot (refresh fails: %s)", async refreshFails => {
   const reply = deferred(), original = rpc.getMockImplementation()!;
   const outdated = { objective: "过时的保存回执" };
   let persisted: Json | null = null;
   const readGoal = vi.fn(async () => ({ goal: persisted }));
+  const onError = vi.fn();
   rpc.mockImplementation(async (...args) => {
     if (args[1] === "thread/goal/get" && args[2].threadId === "thread") return readGoal();
     if (args[1] === "thread/goal/set") return reply.promise;
     if (args[1] === "thread/turns/list") return { data: [] };
     return original(...args);
   });
-  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  const { result } = renderHook(() => useWorkbench("local", true, onError));
   await settle();
   await act(async () => { await result.current.open("thread"); });
   let save!: Promise<Json>;
@@ -324,9 +325,15 @@ it("rechecks the goal when a save reply belongs to an evicted conversation snaps
   expect(result.current.thread?.goal).toEqual(persisted);
   expect(readGoal).toHaveBeenCalledTimes(2);
 
-  await act(async () => { reply.resolve({ goal: outdated }); await save; });
+  if (refreshFails) readGoal.mockRejectedValueOnce(new Error("连接暂时中断"));
+  await act(async () => {
+    reply.resolve({ goal: outdated });
+    expect(await save).toEqual({ goal: outdated });
+  });
   expect(result.current.thread?.goal).toEqual(persisted);
   expect(readGoal).toHaveBeenCalledTimes(3);
+  if (refreshFails) expect(onError).toHaveBeenCalledExactlyOnceWith("目标已保存，重新读取失败。连接暂时中断");
+  else expect(onError).not.toHaveBeenCalled();
 });
 
 it("replaces a pending goal read when the same thread is reopened", async () => {

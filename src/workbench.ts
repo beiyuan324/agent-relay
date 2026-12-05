@@ -667,7 +667,12 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setCache(previous => ({ ...previous, [key]: { ...previous[key], name: params.name } }));
         if (active.current.device === target) setThreads(previous => previous.map(thread => thread.id === id ? { ...thread, name: params.name } : thread));
       }
-      applyGoalReply?.(method === "thread/goal/clear" ? null : result.goal ?? null);
+      const goalRefresh = applyGoalReply?.(method === "thread/goal/clear" ? null : result.goal ?? null);
+      void goalRefresh?.catch(error => {
+        if (active.current.device === target && active.current.selected === id) {
+          onErrorRef.current(`目标已保存，重新读取失败。${message(error)}`);
+        }
+      });
       if (startsWork) {
         const turn = result.turn;
         const terminal = !!turn?.id && ["completed", "failed", "interrupted"].includes(turn.status);

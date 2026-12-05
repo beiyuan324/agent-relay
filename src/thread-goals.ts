@@ -34,7 +34,7 @@ export class ThreadGoals {
       } else if (this.cache.readySession(key)) {
         // 新缓存可能已有在途读取。保存成功后重新向执行端取值。
         this.state(key).revision++;
-        void this.load(device, id).catch(() => {});
+        return this.load(device, id);
       }
     };
   }
