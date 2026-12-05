@@ -28,7 +28,7 @@ flowchart LR
 | 模块 | 入口和所有权 | 直接依赖与改动边界 |
 | --- | --- | --- |
 | 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | `native-snapshot.ts` 合并 Tauri 的应用快照和原生事件，经 `api.ts` 调用 IPC。启动读取可重试，成功建立的事件订阅持续到适配器卸载。边界类型定义在 `relay-types.ts`。导航选择和布局偏好在 WebView。 |
-| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期和快照版本。工作台从原生迁移快照索引稳定的草稿标识，用于草稿归属和防止重复提交。`project-catalog.ts` 管理项目目录查询和刷新。`thread-list.ts` 管理普通和归档列表的查询与游标。`thread-history.ts` 管理正文搜索、回合与条目读取、缓存前缀拼接和旧版完整历史读取。`ThreadSearch.tsx` 按提交的搜索条件管理结果和翻页。工作台按接续代次判定历史结果有效性，独立控制更早回合的分页请求。工作台统一同步会话目标，并按设备和会话维护命令锁。回合型命令在收到开始通知或回执后绑定回合标识。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。`skill-catalog.ts` 负责技能目录读取与引用数据转换。 |
+| 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期和快照版本。工作台从原生迁移快照索引稳定的草稿标识，用于草稿归属和防止重复提交。`project-catalog.ts` 管理项目目录查询和刷新。`thread-list.ts` 管理普通和归档列表的查询与游标。`thread-history.ts` 管理正文搜索、回合与条目读取、缓存前缀拼接和旧版完整历史读取。`ThreadSearch.tsx` 按提交的搜索条件管理结果和翻页。工作台按接续代次判定历史结果有效性，独立控制更早回合的分页请求。`thread-goals.ts` 统一同步会话目标的读取、更新通知和保存回执。工作台按设备和会话维护命令锁。回合型命令在收到开始通知或回执后绑定回合标识。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。`skill-catalog.ts` 负责技能目录读取与引用数据转换。 |
 | 执行端分页目录 | `executor-catalog.ts` 是模型、应用和 MCP 服务目录的前端入口 | 共用页结构校验、游标去重和读取上限。应用目录在推进前按可引用性筛选。工作台、引用菜单和 MCP 弹窗分别管理显示状态。 |
 | 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |
 | Tauri IPC | `src-tauri/src/lib.rs` 注册命令、装配运行时、桥接原生状态和事件 | 依赖 `relay-core` 和指定平台适配器。`tray.rs`、`updater.rs` 属于桌面，`mobile.rs`、`mobile_updater.rs` 属于 Android。 |
@@ -47,7 +47,7 @@ flowchart LR
 | 身份、配对记录、本机设置与共享开关 | `Host` 和 `model::Settings` | Tauri 保存 `settings.json`。用户命令等待保存结果，握手通过 `Persist` 请求保存对端身份。配对密钥通过平台凭据管理器保存。 |
 | 连接、对端身份、对端共享 | `Host` 的 peer／connection | 从加密连接及审批事件派生 `DeviceView`。`Host` 发布设备移除和连接替换，原生队列与界面消费同一条事件流。Worker 的注册状态用于路由。 |
 | 正式会话、回合、归档、模型、项目与待办审批 | 执行端 Codex，Relay 适配器解释外部协议和桌面状态 | WebView 保存通知与历史合并后的缓存。工作队列发送前读取执行端待办，并合并读取期间的审批变动。 |
-| 会话目标 | 执行端 Codex | 工作台合并读取、事件和写入回执。Composer 与目标弹窗共用读取入口。 |
+| 会话目标 | 执行端 Codex | `thread-goals.ts` 合并读取、事件和写入回执，随会话缓存淘汰释放同步状态。Composer 与目标弹窗共用读取入口。 |
 | 会话在当前工作台的接续状态 | `src/workbench.ts` 按设备和会话持有就绪状态与读取错误 | 界面和命令读取同一份状态。关闭、进程退出、归档、断连与缓存淘汰统一使对应的接续结果失效。 |
 | 待发消息、发送结果、队列暂停、临时会话迁移 | Rust `Workbench` | Android 使用 `workbench.json` 跨进程恢复，Windows 使用进程内存。WebView 同步 Rust 快照并呈现发送状态。 |
 | 正在编辑的草稿和发送选项 | `App` 按草稿标识保存正文与引用，`workbench.ts` 按同一标识保存编辑期间的发送选项。 | `composer-model.ts` 解释模型目录和工作台选项。Android 草稿保存、入队和移回编辑由 `native-workbench.ts` 排序。Rust 原子保存可恢复的草稿正文和临时会话预览，并按入队时的预期内容决定是否消费旧稿。 |

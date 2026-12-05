@@ -298,6 +298,37 @@ it("gives a goal notification priority over an in-flight change and read", async
   expect(result.current.thread?.goal).toBeNull();
 });
 
+it("rechecks the goal when a save reply belongs to an evicted conversation snapshot", async () => {
+  const reply = deferred(), original = rpc.getMockImplementation()!;
+  const outdated = { objective: "过时的保存回执" };
+  let persisted: Json | null = null;
+  const readGoal = vi.fn(async () => ({ goal: persisted }));
+  rpc.mockImplementation(async (...args) => {
+    if (args[1] === "thread/goal/get" && args[2].threadId === "thread") return readGoal();
+    if (args[1] === "thread/goal/set") return reply.promise;
+    if (args[1] === "thread/turns/list") return { data: [] };
+    return original(...args);
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+  let save!: Promise<Json>;
+  act(() => { save = result.current.runCommand("thread/goal/set", outdated); });
+
+  persisted = { objective: "重新读取的执行端目标" };
+  await act(async () => {
+    const { open } = result.current;
+    for (let i = 0; i < CACHE_MAX_THREADS; i++) await open(`other-${i}`);
+    await open("thread");
+  });
+  expect(result.current.thread?.goal).toEqual(persisted);
+  expect(readGoal).toHaveBeenCalledTimes(2);
+
+  await act(async () => { reply.resolve({ goal: outdated }); await save; });
+  expect(result.current.thread?.goal).toEqual(persisted);
+  expect(readGoal).toHaveBeenCalledTimes(3);
+});
+
 it("replaces a pending goal read when the same thread is reopened", async () => {
   const oldRead = deferred(), newRead = deferred(), original = rpc.getMockImplementation()!;
   const readGoal = vi.fn().mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(newRead.promise);

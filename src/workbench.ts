@@ -10,6 +10,7 @@ import { useThreadList } from "./thread-list";
 import { mergeHistoryItems, readItemOutput, readSearchHit, readThreadHistory, readTurnItems, readTurnPage, type SearchHit } from "./thread-history";
 import { readModelCatalog } from "./executor-catalog";
 import { useConversationCache } from "./conversation-cache";
+import { ThreadGoals } from "./thread-goals";
 import { deviceKey as keyOf, mergeLive, mergeApprovals, type ApprovalUpdate } from "./workbench-state";
 export { applyEvent } from "./workbench-state";
 
@@ -72,8 +73,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const [permissions, setPermissions] = useState<Json | null>(null);
   const [commandState, setCommandState] = useState<Partial<Record<string, CommandLock>>>({});
   const commandLocks = useRef(commandState);
-  const goalVersions = useRef<Record<string, number>>({});
-  const goalReads = useRef(new Map<string, { session: Session; version: number; promise: Promise<Json> }>());
   const updateCommand = useCallback((key: string, lock?: CommandLock) => {
     if (!lock && !commandLocks.current[key]) return;
     const next = { ...commandLocks.current };
@@ -126,35 +125,23 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     },
     queuedKeys: () => Object.keys(getQueues()),
     onEvicted: keys => {
+      goals.forget(keys);
       for (const key of keys) delete liveTurns.current[key];
       updateSessions(next => { for (const key of keys) next.delete(key); });
     },
   });
 
-  const setGoal = useCallback((key: string, goal: Json | null) => {
-    setCache(previous => previous[key] ? { ...previous, [key]: { ...previous[key], goal } } : previous);
-  }, [setCache]);
-
-  const loadGoal = useCallback(async (target: string, id: string): Promise<Json> => {
-    const key = keyOf(target, id);
-    const session = currentSessions.current.get(key);
-    if (!session?.ready) throw new Error("请先接续会话再读取目标");
-    const version = goalVersions.current[key] ?? 0;
-    const pending = goalReads.current.get(key);
-    if (pending?.session === session && pending.version === version) return pending.promise;
-
-    const promise: Promise<Json> = call(target, "thread/goal/get", { threadId: id }).then(result => {
-      if (currentSessions.current.get(key) !== session) throw new Error("会话状态已变化，请重新打开目标");
-      if (version !== (goalVersions.current[key] ?? 0)) return { goal: readCache(key)?.goal ?? null };
-      const goal = result.goal ?? null;
-      setGoal(key, goal);
-      return { goal };
-    }).finally(() => {
-      if (goalReads.current.get(key)?.promise === promise) goalReads.current.delete(key);
-    });
-    goalReads.current.set(key, { session, version, promise });
-    return promise;
-  }, [readCache, setGoal]);
+  const [goals] = useState(() => new ThreadGoals({
+    read: readCache,
+    write: (key, goal) => {
+      setCache(previous => previous[key] ? { ...previous, [key]: { ...previous[key], goal } } : previous);
+    },
+    readySession: key => {
+      const session = currentSessions.current.get(key);
+      return session?.ready ? session : undefined;
+    },
+  }));
+  const loadGoal = goals.load;
 
   useEffect(() => {
     const reachable = availableDevices || new Set(available ? [device] : []);
@@ -475,8 +462,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       }
     }
     if (value.method === "thread/goal/updated" || value.method === "thread/goal/cleared") {
-      goalVersions.current[key] = (goalVersions.current[key] ?? 0) + 1;
-      setGoal(key, value.method === "thread/goal/cleared" ? null : p.goal);
+      goals.observe(key, value.method === "thread/goal/cleared" ? null : p.goal);
       return;
     }
     if (value.method === "thread/name/updated" && target === active.current.device) {
@@ -518,7 +504,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setThreads(previous => [p.thread, ...previous.filter(t => t.id !== p.thread.id)]);
     }
     receiveEvent(key, id, value);
-  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, setGoal, updateApproval, updateCommand, updateSessions]);
+  }, [applyArchiveState, flushEvents, getQueues, materializeThread, readCache, receiveEvent, refreshProjects, refreshThreadLists, setCache, goals, updateApproval, updateCommand, updateSessions]);
 
   const archiveReason = (thread: Json): string => {
     const key = keyOf(device, thread.id);
@@ -662,7 +648,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     const label = method === "thread/compact/start" ? "正在压缩上下文…" : method === "review/start" ? "正在审查代码…" : "正在执行命令…";
     const operation: CommandLock = { token: Symbol(), label, phase: startsWork ? "startingTurn" : "reply" };
     updateCommand(key, operation);
-    const goalVersion = goalVersions.current[key] ?? 0;
+    const applyGoalReply = method === "thread/goal/set" || method === "thread/goal/clear" ? goals.prepareChange(target, id) : undefined;
     const generation = processEpoch.current[target] || 0;
     const startedSequence = sequence.current;
     try {
@@ -682,10 +668,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         setCache(previous => ({ ...previous, [key]: { ...previous[key], name: params.name } }));
         if (active.current.device === target) setThreads(previous => previous.map(thread => thread.id === id ? { ...thread, name: params.name } : thread));
       }
-      if ((method === "thread/goal/set" || method === "thread/goal/clear") && goalVersion === (goalVersions.current[key] ?? 0)) {
-        goalVersions.current[key] = goalVersion + 1;
-        setGoal(key, method === "thread/goal/clear" ? null : result.goal ?? null);
-      }
+      applyGoalReply?.(method === "thread/goal/clear" ? null : result.goal ?? null);
       if (startsWork) {
         const turn = result.turn;
         const terminal = !!turn?.id && ["completed", "failed", "interrupted"].includes(turn.status);
