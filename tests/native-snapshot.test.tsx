@@ -3,7 +3,11 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { useNativeSnapshot } from "../src/native-snapshot";
 import type { Device, RelayEvent, Snapshot } from "../src/relay-types";
 
-const { read, listeners } = vi.hoisted(() => ({ read: vi.fn<(name: string) => Promise<Snapshot>>(), listeners: new Set<(event: RelayEvent) => void>() }));
+const { read, subscribe, listeners } = vi.hoisted(() => ({
+  read: vi.fn<(name: string) => Promise<Snapshot>>(),
+  subscribe: vi.fn<() => void>(),
+  listeners: new Set<(event: RelayEvent) => void>(),
+}));
 vi.mock("../src/api", () => ({
   native: true,
   command: (name: string) => {
@@ -12,6 +16,7 @@ vi.mock("../src/api", () => ({
   },
   subscribeEvent: async (name: string, listener: (event: RelayEvent) => void) => {
     expect(name).toBe("relay:event");
+    subscribe();
     listeners.add(listener);
     return () => listeners.delete(listener);
   },
@@ -36,8 +41,42 @@ function pendingRead() {
   return resolve;
 }
 
-beforeEach(() => { read.mockReset(); read.mockResolvedValue(initial); });
+beforeEach(() => { read.mockReset(); read.mockResolvedValue(initial); subscribe.mockReset(); });
 afterEach(cleanup);
+
+it("retries a failed startup read without replacing the live event subscription", async () => {
+  read.mockRejectedValueOnce(new Error("读取失败"));
+  const onCodexEvent = vi.fn();
+  const { result } = renderHook(() => useNativeSnapshot(onCodexEvent, vi.fn()));
+  await act(async () => {});
+  expect(result.current.startupError).toBe("读取失败");
+  expect(result.current.booting).toBe(false);
+  const resolve = pendingRead();
+  await act(async () => { result.current.retryStartup(); result.current.retryStartup(); });
+
+  expect(subscribe).toHaveBeenCalledTimes(1);
+  expect(read).toHaveBeenCalledTimes(2);
+  expect(result.current.booting).toBe(true);
+  const event: RelayEvent = { type: "codex", device: device.id, message: { method: "turn/completed" } };
+  act(() => publish(event));
+  expect(onCodexEvent).toHaveBeenCalledExactlyOnceWith(event);
+
+  await act(async () => { resolve(initial); });
+  expect(result.current).toMatchObject({ snapshot: initial, booting: false, startupError: "" });
+});
+
+it("retries the event subscription when startup failed before reading the snapshot", async () => {
+  subscribe.mockImplementationOnce(() => { throw new Error("订阅失败"); });
+  const { result } = renderHook(() => useNativeSnapshot(vi.fn(), vi.fn()));
+  await act(async () => {});
+  expect(result.current.startupError).toBe("订阅失败");
+  expect(read).not.toHaveBeenCalled();
+
+  await act(async () => { result.current.retryStartup(); });
+  expect(subscribe).toHaveBeenCalledTimes(2);
+  expect(listeners.size).toBe(1);
+  expect(result.current).toMatchObject({ snapshot: initial, booting: false, startupError: "" });
+});
 
 it("keeps the newer settings and device list when responses complete out of order", async () => {
   const { result } = renderHook(() => useNativeSnapshot(vi.fn(), vi.fn()));

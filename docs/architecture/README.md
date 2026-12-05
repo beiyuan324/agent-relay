@@ -27,7 +27,7 @@ flowchart LR
 
 | 模块 | 入口和所有权 | 直接依赖与改动边界 |
 | --- | --- | --- |
-| 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | `native-snapshot.ts` 合并 Tauri 的应用快照和原生事件，经 `api.ts` 调用 IPC，边界类型定义在 `relay-types.ts`。导航选择和布局偏好在 WebView。 |
+| 应用与平台状态 | `src/App.tsx` 装配设备、布局、主题、工作台和 Composer | `native-snapshot.ts` 合并 Tauri 的应用快照和原生事件，经 `api.ts` 调用 IPC。启动读取可重试，成功建立的事件订阅持续到适配器卸载。边界类型定义在 `relay-types.ts`。导航选择和布局偏好在 WebView。 |
 | 会话工作台 | `src/workbench.ts` 暴露会话查询、导航、命令和队列交互 | `conversation-cache.ts` 管理会话快照、流式批处理和淘汰，`workbench-state.ts` 提供纯状态转换。`native-workbench.ts` 封装草稿与队列 IPC、订阅生命周期和快照版本。工作台从原生迁移快照索引稳定的草稿标识，用于草稿归属和防止重复提交。`project-catalog.ts` 管理项目目录查询和刷新。`thread-list.ts` 管理普通和归档列表的查询与游标。`thread-history.ts` 管理回合分页、缓存前缀拼接和旧版完整历史读取。工作台统一同步会话目标，并按设备和会话维护命令锁。`projects.ts`、`approvals.ts`、`mentions.ts` 投影各自的界面数据。`skill-catalog.ts` 负责技能目录读取与引用数据转换。 |
 | 执行端分页目录 | `executor-catalog.ts` 是模型、应用和 MCP 服务目录的前端入口 | 共用页结构校验、游标去重和读取上限。应用目录在推进前按可引用性筛选。工作台、引用菜单和 MCP 弹窗分别管理显示状态。 |
 | 界面组件 | `Transcript`、`Approval`、`ToolActivity`、`MentionComposer`、`MessageQueue`、`Dialogs` 等 | React 组件经 props 或工作台契约取数。`styles.css` 提供共享样式，`mobile.css` 处理布局与平台差异，`styles-compat.css` 提供无 `color-mix` 时的颜色。 |

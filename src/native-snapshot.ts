@@ -7,9 +7,8 @@ export type RelayDisplayError = string | { device: string; message: string };
 
 export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { type: "codex" }>) => void, onError: (error: RelayDisplayError) => void) {
   const [snapshot, setSnapshot] = useState<Snapshot | null>(null);
-  const [booting, setBooting] = useState(native);
-  const [startupError, setStartupError] = useState("");
-  const [startupAttempt, setStartupAttempt] = useState(0);
+  const [startup, setStartup] = useState<"loading" | "ready" | { error: string }>(native ? "loading" : "ready");
+  const start = useRef<(() => Promise<void>) | null>(null);
   const callbacks = useRef({ onCodexEvent, onError });
   callbacks.current = { onCodexEvent, onError };
   const position = useRef(0);
@@ -55,51 +54,60 @@ export function useNativeSnapshot(onCodexEvent: (event: Extract<RelayEvent, { ty
   useEffect(() => {
     if (!native) return;
     let stopped = false;
+    let reading = false;
     let dispose: (() => void) | undefined;
-    void (async () => {
-      dispose = await subscribeEvent<RelayEvent>("relay:event", event => {
-        if (stopped) return;
-        if (event.type === "device" || event.type === "deviceRemoved") {
-          const id = event.type === "device" ? event.device.id : event.id;
-          const device = event.type === "device" ? event.device : null;
-          deviceEvents.current.set(id, { position: ++position.current, device });
-          const previous = current.current;
-          if (previous) {
-            const devices = previous.devices.filter(row => row.id !== id);
-            if (device) devices.push(device);
-            publish({ ...previous, devices });
-          }
-        } else if (event.type === "diagnostic") {
-          const { device, message: text, diagnostics, diagnosticsRevision } = event;
-          const previous = current.current;
-          const latest = previous ?? pendingDiagnostics.current;
-          if (!latest || diagnosticsRevision > latest.diagnosticsRevision) {
-            const next = { diagnostics, diagnosticsRevision };
-            if (previous) publish({ ...previous, ...next });
-            else pendingDiagnostics.current = next;
-          }
-          callbacks.current.onError(device === undefined ? text : { device, message: text });
-        } else {
-          callbacks.current.onCodexEvent(event);
+    const receive = (event: RelayEvent) => {
+      if (stopped) return;
+      if (event.type === "device" || event.type === "deviceRemoved") {
+        const id = event.type === "device" ? event.device.id : event.id;
+        const device = event.type === "device" ? event.device : null;
+        deviceEvents.current.set(id, { position: ++position.current, device });
+        const previous = current.current;
+        if (previous) {
+          const devices = previous.devices.filter(row => row.id !== id);
+          if (device) devices.push(device);
+          publish({ ...previous, devices });
         }
-      });
-      if (stopped) { dispose(); return; }
-      await readSnapshot(() => stopped);
-      if (!stopped) setBooting(false);
-    })().catch(error => {
-      if (!stopped) {
-        setStartupError(message(error));
-        setBooting(false);
+      } else if (event.type === "diagnostic") {
+        const { device, message: text, diagnostics, diagnosticsRevision } = event;
+        const previous = current.current;
+        const latest = previous ?? pendingDiagnostics.current;
+        if (!latest || diagnosticsRevision > latest.diagnosticsRevision) {
+          const next = { diagnostics, diagnosticsRevision };
+          if (previous) publish({ ...previous, ...next });
+          else pendingDiagnostics.current = next;
+        }
+        callbacks.current.onError(device === undefined ? text : { device, message: text });
+      } else {
+        callbacks.current.onCodexEvent(event);
       }
-    });
-    return () => { stopped = true; dispose?.(); };
-  }, [publish, readSnapshot, startupAttempt]);
+    };
+    start.current = async () => {
+      if (reading) return;
+      reading = true;
+      setStartup("loading");
+      try {
+        if (!dispose) {
+          dispose = await subscribeEvent<RelayEvent>("relay:event", receive);
+          if (stopped) { dispose(); return; }
+        }
+        await readSnapshot(() => stopped);
+        if (!stopped) setStartup("ready");
+      } catch (error) {
+        if (!stopped) setStartup({ error: message(error) });
+      } finally {
+        reading = false;
+      }
+    };
+    void start.current();
+    return () => {
+      stopped = true;
+      start.current = null;
+      dispose?.();
+    };
+  }, [publish, readSnapshot]);
 
-  const retryStartup = () => {
-    setStartupError("");
-    setBooting(true);
-    setStartupAttempt(previous => previous + 1);
-  };
+  const retryStartup = useCallback(() => { void start.current?.(); }, []);
   const refresh = useCallback(() => readSnapshot(), [readSnapshot]);
-  return { snapshot, booting, startupError, retryStartup, refresh };
+  return { snapshot, booting: startup === "loading", startupError: typeof startup === "object" ? startup.error : "", retryStartup, refresh };
 }
