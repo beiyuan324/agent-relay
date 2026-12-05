@@ -55,7 +55,7 @@ flowchart LR
 | 当前设备／会话、历史滚动位置、侧栏与项目折叠、媒体与窗口状态 | WebView `App`、平台系统 | `Transcript` 按工作台的稳定草稿标识读写滚动位置，编辑器也沿用该标识。`localStorage` 保存界面偏好。原生系统负责窗口、输入法、通知及更新安装。 |
 | Android 后台连接 | `RelayNative` 的后台开关与 Android 服务生命周期 | Activity 提交界面可见性，Rust 运行时提供已恢复的配对状态。服务前台通知和系统权限由 Android 管理。 |
 | 运行时诊断 | Tauri 维护带编号的最近 100 条诊断，实时提示保留设备归属 | `relay:event` 和应用快照提供同一份诊断投影，WebView 按编号接收。启动阶段及开发者日志由系统记录。 |
-| 更新状态 | 各平台 updater | `relay:update` 事件驱动可观察状态，WebView 提供刷新与手动入口。 |
+| 更新状态 | 各平台 updater | `updates.ts` 按原生版本合并 `relay:update` 事件和命令回执。定时检查与界面共用该状态。 |
 
 依赖方向从 UI 编排指向功能模块，从平台装配指向内核，从内核应用功能指向外部协议适配。Worker 不依赖 WebView。项目路径的显示/分组比较、执行端路径识别和访问控制各按其作用域处理。
 

@@ -24,10 +24,12 @@ export function useUpdates() {
   const [pending, setPending] = useState(false);
   const [actionError, setActionError] = useState("");
   const inFlight = useRef(false);
-  const current = useRef(status); current.current = status;
+  const current = useRef(status);
   const mounted = useRef(true);
   const apply = useCallback((next: UpdateStatus) => {
-    if (mounted.current) setStatus(previous => next.revision >= previous.revision ? next : previous);
+    if (!mounted.current || next.revision < current.current.revision) return;
+    current.current = next;
+    setStatus(next);
   }, []);
   const run = useCallback(async (name: string) => {
     if (!native || inFlight.current) return;
@@ -58,9 +60,13 @@ export function useUpdates() {
     void (async () => {
       dispose = await subscribeEvent<UpdateStatus>("relay:update", status => { if (!stopped) apply(status); });
       if (stopped) { dispose(); return; }
-      const snapshot = await command<UpdateStatus>("update_status");
+      try {
+        const snapshot = await command<UpdateStatus>("update_status");
+        if (!stopped) apply(snapshot);
+      } catch (error) {
+        if (!stopped) setActionError(message(error));
+      }
       if (stopped) return;
-      apply(snapshot);
       startup = setTimeout(autoCheck, 10_000);
       interval = setInterval(autoCheck, CHECK_INTERVAL);
     })().catch(error => { if (!stopped) setActionError(message(error)); });
