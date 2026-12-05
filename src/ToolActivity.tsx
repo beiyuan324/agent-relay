@@ -20,7 +20,7 @@ function DeferredOutput({ itemId }: { itemId: string }) {
   }}>{loading ? "正在读取输出…" : "读取完整输出"}</button>{error && <span role="alert">{error}</span>}</div>;
 }
 
-function commandText(item: Json): string {
+export function commandText(item: Json): string {
   return Array.isArray(item.command) ? item.command.join(" ") : text(item.command);
 }
 // Decode one POSIX-quoted argv value, not the PowerShell source inside it.

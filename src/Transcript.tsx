@@ -7,6 +7,7 @@ import { displayText as output, messageBody, messageLinks, referenceKind, type M
 import { HistoryOutputContext, ToolActivityGroup } from "./ToolActivity";
 import { message } from "./presentation";
 import type { SearchHit } from "./thread-history";
+import { elapsedLabel, elapsedTime, finishedTurn, incompleteTurn, turnReplies } from "./turn-evidence";
 
 const PlanContext = createContext<((plan: string) => void) | undefined>(undefined);
 const ReferenceContext = createContext<((reference: MessageReference) => void) | undefined>(undefined);
@@ -23,7 +24,7 @@ function ReferenceLink({ href, label, children }: MessageReference & { children?
 function linkedText(text: string, key: string): ReactNode[] {
   return messageLinks(text).map((part, index) => typeof part === "string" ? part : <ReferenceLink key={key + ":" + index} {...part} />);
 }
-const Markdown = memo(function Markdown({ text }: { text: string }) {
+export const Markdown = memo(function Markdown({ text }: { text: string }) {
   return <div className="markdown"><ReactMarkdown remarkPlugins={[remarkGfm]} skipHtml
     urlTransform={url => referenceKind(url) ? url : defaultUrlTransform(url)}
     components={{
@@ -91,33 +92,10 @@ function ProcessItems({ items, active }: { items: Json[]; active: boolean }) {
     ? <ToolActivityGroup key={group.key} items={group.items} active={active} />
     : <Item key={group.key} item={group.items[0]} active={active} />)}</>;
 }
-function finiteMilliseconds(value: unknown): number | null {
-  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : null;
-}
-function turnTimestamp(ms: unknown, seconds: unknown): number | null {
-  const precise = finiteMilliseconds(ms), unix = finiteMilliseconds(seconds);
-  return precise ?? (unix == null ? null : unix * 1000);
-}
-function elapsedTime(turn: Json, active: boolean, now: number): { ms: number | null; estimated: boolean } {
-  const duration = finiteMilliseconds(turn.durationMs);
-  if (!active && duration != null) return { ms: duration, estimated: false };
-  const start = turnTimestamp(turn.startedAtMs, turn.startedAt);
-  const end = turnTimestamp(turn.completedAtMs, turn.completedAt);
-  if (start != null && end != null && end >= start) return { ms: end - start, estimated: false };
-  const observedStart = finiteMilliseconds(turn.relayTiming?.startedAtMs);
-  const observedEnd = finiteMilliseconds(turn.relayTiming?.completedAtMs);
-  if (observedStart != null && observedEnd != null && observedEnd >= observedStart) return { ms: observedEnd - observedStart, estimated: true };
-  const liveStart = observedStart ?? start;
-  if (active && liveStart != null) return { ms: Math.max(0, now - liveStart), estimated: true };
-  return { ms: null, estimated: false };
-}
-function formatElapsed(ms: number): string {
-  if (ms < 1000) return "<1s";
-  const total = Math.floor(ms / 1000), hours = Math.floor(total / 3600), minutes = Math.floor(total / 60) % 60, seconds = total % 60;
-  return [hours ? `${hours}h` : "", minutes ? `${minutes}m` : "", seconds || (!hours && !minutes) ? `${seconds}s` : ""].filter(Boolean).join(" ");
-}
-const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput, offline }: {
+
+const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput, offline, onDelivery }: {
   turn: Json; running: boolean; hitItem?: string; offline: boolean;
+  onDelivery?: (id: string) => void;
   loadItems?: (turnId: string, cursor: string | null) => Promise<void>;
   loadOutput?: (turnId: string, itemId: string) => Promise<void>;
 }) {
@@ -126,7 +104,7 @@ const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput,
   const [now, setNow] = useState(Date.now);
   const [loadingItems, setLoadingItems] = useState(false);
   const [itemError, setItemError] = useState("");
-  const partial = turn.relayHasItemHistory && turn.status !== "inProgress" && turn.relayItemCursor !== null;
+  const partial = incompleteTurn(turn);
   useEffect(() => { if (turn.status !== "inProgress") setExpanded(false); }, [turn.status]);
   useEffect(() => {
     if (!active) return;
@@ -137,18 +115,14 @@ const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput,
   // Hide reasoning before grouping so it neither splits tool calls nor creates empty process sections.
   const items: Json[] = (turn.items || []).filter((item: Json) => item.type !== "reasoning");
   const users = items.filter(item => item.type === "userMessage");
-  const answers = new Set(items.filter(item => (item.type === "agentMessage" && item.id === hitItem) || item.type === "plan" || item.type === "contextCompaction" || item.type === "exitedReviewMode" || (
-    item.type === "agentMessage" && ["partial_answer", "final_answer", "final"].includes(item.phase)
-  )));
-  // Older history may omit phase. Only promote a trailing reply after successful completion.
-  if (!items.some(item => item.type === "agentMessage" && ["partial_answer", "final_answer", "final"].includes(item.phase)) && turn.status === "completed") {
-    const last = items[items.length - 1];
-    if (last?.type === "agentMessage" && !last.phase && typeof last.text === "string" && last.text.trim()) answers.add(last);
+  const answers = new Set(turnReplies(turn, items));
+  for (const item of items) {
+    if ((item.type === "agentMessage" && item.id === hitItem) || ["plan", "contextCompaction", "exitedReviewMode"].includes(item.type)) answers.add(item);
   }
   const process = items.filter(item => item.type !== "userMessage" && !answers.has(item));
   const results = items.filter(item => answers.has(item));
   const elapsed = elapsedTime(turn, active, now);
-  const duration = elapsed.ms == null ? "用时未知" : `${elapsed.estimated ? "约 " : ""}${formatElapsed(elapsed.ms)}`;
+  const duration = elapsedLabel(elapsed);
   const label = turn.status === "inProgress" && !running ? "状态待同步"
     : active ? `处理中${elapsed.ms == null ? "" : ` · ${duration}`}`
     : elapsed.ms == null ? (process.length ? `处理过程 · ${duration}` : duration)
@@ -158,7 +132,7 @@ const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput,
   const renderMessage = (item: Json, itemTiming?: ReactNode) => item.id === hitItem
     ? <div key={item.id} data-search-hit className="transcript-search-hit"><Item item={item} active={active} timing={itemTiming} /></div>
     : <Item key={item.id} item={item} active={active} timing={itemTiming} />;
-  return <HistoryOutputContext.Provider value={offline || !loadOutput ? undefined : itemId => loadOutput(turn.id, itemId)}><section className="turn">
+  return <HistoryOutputContext.Provider value={offline || !loadOutput ? undefined : itemId => loadOutput(turn.id, itemId)}><section className="turn" data-turn-id={turn.id}>
     {users.map(item => renderMessage(item))}
     {Array.isArray(turn.plan) && !!turn.plan.length && <div className="turn-plan"><strong>执行计划</strong>{turn.planExplanation && <p>{turn.planExplanation}</p>}<ol>{turn.plan.map((step: Json, index: number) => <li key={index} data-status={step.status}>{step.step}{step.status === "inProgress" ? " · 进行中" : ""}</li>)}</ol></div>}
     {process.length > 0 ? <details className="turn-process" open={expanded} onToggle={event => setExpanded(event.currentTarget.open)}>
@@ -179,10 +153,11 @@ const Turn = memo(function Turn({ turn, running, hitItem, loadItems, loadOutput,
     {turn.error && <div className="inline-error"><AlertCircle size={15} /><span>{turn.error.message || output(turn.error)}</span></div>}
     {turn.status === "failed" && !turn.error && <div className="inline-error"><AlertCircle size={15} />此回合执行失败，可展开处理过程查看详情。</div>}
     {turn.status === "interrupted" && <div className="turn-note">此回合已停止或连接已结束。</div>}
+    {onDelivery && finishedTurn(turn) && <div className="turn-delivery-action"><button className="secondary small" onClick={() => onDelivery(turn.id)}>查看交付卡</button></div>}
   </section></HistoryOutputContext.Provider>;
 });
-export function Transcript({ conversationKey, scrollPositions, thread, running, older, hasOlder, loading, offline = false, onReference, onImplementPlan,
-  hit, returnToLatest, loadItems, loadOutput, emptyMessage }: {
+export function Transcript({ conversationKey, scrollPositions, thread, running, older, hasOlder, loading, offline = false, onReference, onImplementPlan, onDelivery,
+  hit, returnToLatest, loadItems, loadOutput, emptyMessage, deliveryTurnId }: {
   conversationKey: string;
   scrollPositions: Map<string, number>;
   thread: Json;
@@ -192,12 +167,14 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
   loading: boolean;
   offline?: boolean;
   emptyMessage?: string;
+  deliveryTurnId?: string;
   hit?: SearchHit | null;
   returnToLatest?: () => void;
   loadItems?: (turnId: string, cursor: string | null) => Promise<void>;
   loadOutput?: (turnId: string, itemId: string) => Promise<void>;
   onReference?: (reference: MessageReference) => void;
   onImplementPlan?: (plan: string) => void;
+  onDelivery?: (id: string) => void;
 }) {
   const bottom = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
@@ -205,6 +182,7 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
   const olderAnchor = useRef<{ height: number; top: number } | null>(null);
   const [away, setAway] = useState(false);
   const positionedHit = useRef<SearchHit | null>(null);
+  const positionedDelivery = useRef<string | undefined>(undefined);
   const rememberPosition = (top?: number) => {
     if (top === undefined) scrollPositions.delete(conversationKey);
     else scrollPositions.set(conversationKey, top);
@@ -216,6 +194,18 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
     if (displayed.current?.key !== conversationKey) {
       displayed.current = { key: conversationKey, restoring: true };
       olderAnchor.current = null;
+    }
+    if (!deliveryTurnId) positionedDelivery.current = undefined;
+    if (deliveryTurnId && positionedDelivery.current !== deliveryTurnId) {
+      const turn = [...el.querySelectorAll<HTMLElement>("[data-turn-id]")].find(node => node.dataset.turnId === deliveryTurnId);
+      if (turn) {
+        positionedDelivery.current = deliveryTurnId;
+        displayed.current.restoring = false;
+        olderAnchor.current = null;
+        turn.scrollIntoView?.({ block: "center" });
+        rememberPosition(el.scrollTop);
+        return;
+      }
     }
     if (!hit) positionedHit.current = null;
     if (hit && positionedHit.current !== hit) {
@@ -246,7 +236,7 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
     } else if (!hit && !scrollPositions.has(conversationKey)) {
       bottom.current?.scrollIntoView({ block: "end", behavior: "auto" });
     }
-  }, [conversationKey, scrollPositions, thread, loading, hit]);
+  }, [conversationKey, scrollPositions, thread, loading, hit, deliveryTurnId]);
   useLayoutEffect(() => {
     const el = scroll.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -278,7 +268,7 @@ export function Transcript({ conversationKey, scrollPositions, thread, running, 
         older();
       }}>{loading ? "正在读取…" : "加载更早的回合"}</button>}
       {emptyMessage && !loading && !running && !hasOlder && !thread.interrupted && !thread.turns?.length && <p className="transcript-empty">{emptyMessage}</p>}
-      {(thread.turns || []).map((turn: Json) => <Turn key={`${conversationKey}:${turn.id}`} turn={turn} running={running && turn.status === "inProgress"} hitItem={hit?.turnId === turn.id ? hit?.itemId : undefined} offline={offline || loading} loadItems={loadItems} loadOutput={loadOutput} />)}
+      {(thread.turns || []).map((turn: Json) => <Turn key={`${conversationKey}:${turn.id}`} turn={turn} running={running && turn.status === "inProgress"} hitItem={hit?.turnId === turn.id ? hit?.itemId : undefined} offline={offline || loading} loadItems={loadItems} loadOutput={loadOutput} onDelivery={onDelivery} />)}
       {running && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress") && <div className="working-indicator"><span className="pulse-dot" />Codex 正在处理</div>}
       {thread.interrupted && <div className="inline-error"><AlertCircle size={15} />进程连接已结束，请刷新会话确认最终状态。</div>}
       <div ref={bottom} />

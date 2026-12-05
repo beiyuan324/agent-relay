@@ -6,6 +6,7 @@ export interface AndroidLaunchTarget {
   uri?: string;
   device?: string;
   threadId?: string;
+  turnId?: string;
   requestId?: string | number;
 }
 

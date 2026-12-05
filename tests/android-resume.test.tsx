@@ -4,11 +4,11 @@ import App from "../src/App";
 import { EMPTY_PROJECT_CATALOG } from "../src/projects";
 import type { Json, Snapshot } from "../src/relay-types";
 
-const { ipc, mobileAction, subscribe } = vi.hoisted(() => ({ ipc: vi.fn(), mobileAction: vi.fn(), subscribe: vi.fn() }));
+const { ipc, mobileAction, subscribe, copyText } = vi.hoisted(() => ({ ipc: vi.fn(), mobileAction: vi.fn(), subscribe: vi.fn(), copyText: vi.fn() }));
 vi.mock("../src/api", () => ({
-  android: true, desktop: false, native: true, command: ipc, mobileAction, subscribeEvent: subscribe, copyText: vi.fn(),
+  android: true, desktop: false, native: true, command: ipc, mobileAction, subscribeEvent: subscribe, copyText,
   call: async (device: string, method: string, params: Json) => {
-    if (method === "thread/resume") return { thread: { id: params.threadId, name: params.threadId === "first" ? "甲通知会话" : "乙通知会话" } };
+    if (method.startsWith("thread/")) return readHistory(method, params);
     if (method === "relay/projects") return EMPTY_PROJECT_CATALOG;
     if (method === "relay/pending") return readApprovals(device);
     return { data: [], requests: [] };
@@ -27,6 +27,8 @@ let signalResume: () => void;
 let approvals: Json[];
 let readApprovals: (device: string) => Promise<{ requests: Json[] }>;
 let relayEvent: (event: Json) => void;
+let readHistory: (method: string, params: Json) => Promise<Json>;
+const resumed = (params: Json) => ({ thread: { id: params.threadId, name: params.threadId === "first" ? "甲通知会话" : "乙通知会话" } });
 const snapshotReads = () => ipc.mock.calls.filter(([method]) => method === "snapshot").length;
 
 beforeEach(() => {
@@ -36,6 +38,8 @@ beforeEach(() => {
   Element.prototype.scrollIntoView = vi.fn();
   localStorage.clear();
   approvals = [];
+  readHistory = async (method, params) => method === "thread/resume" ? resumed(params) : { data: [] };
+  copyText.mockReset().mockResolvedValue(undefined);
   readApprovals = async () => ({ requests: approvals });
   subscribe.mockReset().mockImplementation(async (name: string, callback: (event: Json) => void) => {
     if (name === "relay:resume") signalResume = () => callback({});
@@ -154,6 +158,24 @@ it("retains offline queues and reports and retries only the failing device", asy
   expect(inbox.queryByText(/远程读取失败/)).toBeNull();
 });
 
+it("focuses the original online queue without retrying its messages", async () => {
+  const original = ipc.getMockImplementation()!;
+  ipc.mockImplementation((...args) => args[0] === "workbench_snapshot"
+    ? Promise.resolve({ revision: 1, drafts: {}, draftThreads: {}, created: {}, queues: {
+      '["peer","first"]': { device: "peer", threadId: "first", thread: { id: "first" },
+        paused: "先核对会话", items: [{ id: "queued", draft: { text: "等待发送的消息" }, status: "failed" }] },
+    } }) : original(...args));
+  render(<App />);
+  await act(async () => {});
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务收件箱" })); });
+  const inbox = within(screen.getByRole("dialog", { name: "任务收件箱" }));
+  await act(async () => { fireEvent.click(inbox.getByRole("button", { name: /先核对会话/ })); });
+  const queue = screen.getByRole("region", { name: "待发消息" });
+  expect(within(queue).getByText("等待发送的消息")).toBeTruthy();
+  expect(document.activeElement).toBe(queue);
+  expect(ipc.mock.calls.some(([method]) => method === "queue_resume")).toBe(false);
+});
+
 it("discards a pending read when device sharing is suspended", async () => {
   let finish!: (result: { requests: Json[] }) => void;
   readApprovals = () => new Promise(resolve => { finish = resolve; });
@@ -186,6 +208,153 @@ it("loads a newer invitation into the open pairing dialog", async () => {
   fireEvent.click(within(screen.getByRole("complementary", { name: "设备与设置" })).getByRole("button", { name: "添加设备" }));
   expect(invitation().value).toBe("");
   expect(ipc.mock.calls.some(([method]) => method === "join_invitation")).toBe(false);
+});
+
+it("opens a completed turn from a cold notification and exports only its recorded evidence", async () => {
+  const previous = { id: "previous", status: "completed", items: [{ id: "old", type: "agentMessage", text: "其他回合的答复" }] };
+  const target = { id: "wanted", status: "failed", durationMs: 2200, items: [
+    { id: "partial", type: "agentMessage", phase: "partial_answer", text: "运行中的答复" },
+    { id: "command", type: "commandExecution", command: "npm test", status: "failed", exitCode: 3, aggregatedOutput: "原始测试输出" },
+    { id: "command2", type: "commandExecution", command: "git status" },
+    { id: "files", type: "fileChange", changes: [{ path: "src/relay.ts", diff: "原始差异" }] },
+    { id: "final", type: "agentMessage", phase: "final_answer", text: "最终验收结论" },
+  ] };
+  readHistory = async (method, params) => {
+    if (method === "thread/resume") return { ...resumed(params), relayCapabilities: { turnHistory: false } };
+    if (method === "thread/read") return { thread: { ...resumed(params).thread, turns: [previous, target] } };
+    throw new Error("unexpected read " + method);
+  };
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...first, turnId: target.id } : {});
+  render(<App />);
+  await act(async () => {});
+  const card = within(screen.getByRole("dialog", { name: "回合交付卡" }));
+  expect(card.getByText("失败", { exact: true })).toBeTruthy();
+  expect(card.getByText("2s")).toBeTruthy();
+  expect(card.getByText("最终验收结论")).toBeTruthy();
+  expect(card.queryByText("运行中的答复")).toBeNull();
+  expect(card.queryByText("其他回合的答复")).toBeNull();
+  expect(card.getAllByText("退出码 3").length).toBeGreaterThan(0);
+  expect(card.getByText("结果未记录")).toBeTruthy();
+  await act(async () => { fireEvent.click(card.getByRole("button", { name: "复制为 Markdown" })); });
+  const markdown = copyText.mock.calls[0][0];
+  expect(markdown).toContain("src/relay.ts");
+  expect(markdown).toContain("退出码 3");
+  expect(markdown.indexOf("npm test")).toBeLessThan(markdown.indexOf("git status"));
+  expect(markdown).not.toMatch(/原始测试输出|原始差异|其他回合的答复/);
+});
+
+it("loads summary evidence in pages and reads deferred command output on demand", async () => {
+  const target = { id: "wanted", status: "interrupted", itemsView: "summary", items: [] };
+  const command = { id: "command", type: "commandExecution", command: "npm test", status: "interrupted" };
+  readHistory = vi.fn(async (method, params) => {
+    if (method === "thread/resume") return { thread: { ...resumed(params).thread, historyMode: "paginated" },
+      relayCapabilities: { itemHistory: true, deferredItemOutput: true } };
+    if (method === "thread/turns/list") return { data: [target] };
+    if (method === "thread/items/list") return params.cursor
+      ? { data: [{ turnId: target.id, item: { id: "files", type: "fileChange", changes: [{ path: "src/relay.ts", diff: "原始差异" }] } }] }
+      : { data: [{ turnId: target.id, item: command, outputDeferred: true }], nextCursor: "items-2" };
+    if (method === "thread/items/read") return { data: [{ turnId: target.id, item: { ...command, aggregatedOutput: "按需读取的输出" } }] };
+    throw new Error("unexpected read " + method);
+  });
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...first, turnId: target.id } : {});
+  render(<App />);
+  await act(async () => {});
+  const card = within(screen.getByRole("dialog", { name: "回合交付卡" }));
+  expect(card.queryByText("未记录最终答复。")).toBeNull();
+  await act(async () => { fireEvent.click(card.getByRole("button", { name: "复制为 Markdown" })); });
+  expect(copyText.mock.calls[0][0]).toContain("条目未加载完整");
+  await act(async () => { fireEvent.click(card.getByRole("button", { name: "继续读取条目" })); });
+  expect(readHistory).not.toHaveBeenCalledWith("thread/items/read", expect.anything());
+  await act(async () => { fireEvent.click(card.getByRole("button", { name: "读取完整输出" })); });
+  expect(card.getByText("按需读取的输出")).toBeTruthy();
+  await act(async () => { fireEvent.click(card.getByRole("button", { name: "继续读取条目" })); });
+  expect(card.queryByText("条目未加载完整")).toBeNull();
+  expect(card.getByText("未记录最终答复。")).toBeTruthy();
+  expect(card.getAllByText("src/relay.ts").length).toBeGreaterThan(0);
+  expect(card.getByText("按需读取的输出")).toBeTruthy();
+  await act(async () => { relayEvent({ type: "device", device: { ...snapshot.devices[0], state: "offline", peerSharing: false } }); });
+  expect(card.getByText("按需读取的输出")).toBeTruthy();
+});
+
+it("limits automatic delivery lookup to five older pages and resumes from the last cursor", async () => {
+  const read = vi.fn(async (method, params) => {
+    if (method === "thread/resume") return resumed(params);
+    if (method === "thread/turns/list") {
+      const index = Number(params.cursor ?? 0);
+      return { data: [{ id: index === 6 ? "wanted" : `turn-${index}`, status: "completed", items: [] }],
+        nextCursor: index < 6 ? String(index + 1) : null };
+    }
+    return { data: [] };
+  });
+  readHistory = read;
+  render(<App />);
+  await act(async () => {});
+  mobileAction.mockResolvedValueOnce({ ...first, turnId: "wanted" });
+  await act(async () => { signalResume(); });
+  const cursors = () => read.mock.calls.filter(([method]) => method === "thread/turns/list").map(([, params]) => params.cursor);
+  expect(cursors()).toEqual([undefined, "1", "2", "3", "4", "5"]);
+  expect(screen.queryByRole("dialog", { name: "回合交付卡" })).toBeNull();
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "继续查找" })); });
+  expect(cursors().at(-1)).toBe("6");
+  expect(screen.getByRole("dialog", { name: "回合交付卡" })).toBeTruthy();
+});
+
+it("discards an older delivery lookup after a newer foreground notification", async () => {
+  let finish!: (page: Json) => void;
+  const older = new Promise<Json>(resolve => { finish = resolve; });
+  readHistory = async (method, params) => {
+    if (method === "thread/resume") return resumed(params);
+    if (method === "thread/turns/list") {
+      if (params.threadId === first.threadId) return params.cursor ? older : { data: [], nextCursor: "old" };
+      return { data: [{ id: "second-turn", status: "completed", items: [{ id: "final", type: "agentMessage", text: "新通知结果" }] }] };
+    }
+    return { data: [] };
+  };
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...first, turnId: "first-turn" } : {});
+  render(<App />);
+  await act(async () => {});
+  expect(screen.getByText("正在查找回合…")).toBeTruthy();
+  mobileAction.mockImplementation(async (action: string) => action === "launchTarget" ? { ...second, turnId: "second-turn" } : {});
+  await act(async () => { signalResume(); });
+  await act(async () => { finish({ data: [{ id: "first-turn", status: "completed", items: [] }] }); });
+  const card = within(screen.getByRole("dialog", { name: "回合交付卡" }));
+  expect(card.getByText("新通知结果")).toBeTruthy();
+});
+
+it.each([true, false])("uses cached delivery evidence when switching conversations (online: %s)", async online => {
+  const read = vi.fn(async (method, params) => {
+    if (method === "thread/resume") return resumed(params);
+    if (method === "thread/turns/list") return { data: [{ id: params.threadId + "-turn", status: "completed",
+      items: [{ id: "final", type: "agentMessage", text: params.threadId === "first" ? "缓存中的目标答复" : "另一个回合" }] }] };
+    return { data: [] };
+  });
+  readHistory = read;
+  let launch: Json = { ...first, turnId: "first-turn" };
+  mobileAction.mockImplementation(async (action: string) => {
+    if (action !== "launchTarget") return {};
+    const target = launch;
+    launch = {};
+    return target;
+  });
+  render(<App />);
+  await act(async () => {});
+  expect(screen.getByRole("dialog", { name: "回合交付卡" })).toBeTruthy();
+  launch = second;
+  await act(async () => { signalResume(); });
+  expect(screen.getByText("乙通知会话")).toBeTruthy();
+
+  if (!online) {
+    const offline = { ...snapshot.devices[0], state: "offline", peerSharing: false };
+    const original = ipc.getMockImplementation()!;
+    ipc.mockImplementation((...args) => args[0] === "snapshot"
+      ? Promise.resolve({ ...snapshot, devices: [offline] }) : original(...args));
+    await act(async () => { relayEvent({ type: "device", device: offline }); });
+  }
+  read.mockClear();
+  launch = { ...first, turnId: "first-turn" };
+  await act(async () => { signalResume(); });
+  expect(within(screen.getByRole("dialog", { name: "回合交付卡" })).getByText("缓存中的目标答复")).toBeTruthy();
+  expect(read).not.toHaveBeenCalledWith("thread/turns/list", expect.objectContaining({ threadId: "first" }));
 });
 
 it("refreshes on foreground return even without a launch target", async () => {

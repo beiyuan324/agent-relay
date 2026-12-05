@@ -203,6 +203,16 @@ input::placeholder,textarea::placeholder { color: var(--tertiary); }
 .inbox-row:hover:not(:disabled) { background: var(--surface); }
 .inbox-row span { display: grid; gap: 4px; }
 .inbox-row svg { flex-shrink: 0; }
+.turn-delivery-action { display: flex; justify-content: end; margin-top: 8px; }
+.delivery-meta, .delivery-incomplete { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
+.delivery-meta span { color: var(--secondary); }
+.delivery-incomplete { margin-top: 14px; padding: 10px 12px; background: var(--warning-soft); color: var(--warning); border-radius: 6px; }
+.delivery-section { margin-top: 20px; }
+.delivery-section h3 { margin: 0 0 8px; font-size: 14px; }
+.delivery-paths, .delivery-commands { margin: 0; padding-left: 20px; overflow-wrap: anywhere; }
+.delivery-commands li + li { margin-top: 8px; }
+.delivery-diff { margin-top: 8px; }
+.delivery-diff pre { max-height: 320px; overflow: auto; }
 
 .workspace { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .workspace-toolbar { height: var(--toolbar-height); min-height: var(--toolbar-height); display: flex; align-items: center; justify-content: space-between; padding: 0 var(--content-gutter); gap: 12px; border-bottom: 1px solid var(--line); background: var(--surface); }

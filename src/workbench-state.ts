@@ -32,7 +32,6 @@ export function pruneCache(cache: Record<string, Json>, protectedKey: string | R
   return evicted.size ? Object.fromEntries(entries.filter(([key]) => !evicted.has(key))) : cache;
 }
 
-
 export function applyEvent(previous: Json, event: Json, receivedAt = Date.now()): Json {
   const method = event.method as string;
   const p = event.params || {};
@@ -62,6 +61,7 @@ export function applyEvent(previous: Json, event: Json, receivedAt = Date.now())
       items = [...byId.values()];
     } else if (returned.length) items = returned;
     turn = { ...turn, ...p.turn, items, relayTiming: timing };
+    if (method === "turn/completed" && p.turn?.itemsView === "summary") turn.relayHasItemHistory = true;
     next.turns[index] = turn;
     return next;
   }

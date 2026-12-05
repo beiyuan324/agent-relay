@@ -12,6 +12,7 @@ import { mergeHistoryItems, readItemOutput, readSearchHit, readThreadHistory, re
 import { readModelCatalog } from "./executor-catalog";
 import { useConversationCache } from "./conversation-cache";
 import { ThreadGoals } from "./thread-goals";
+import { finishedTurn } from "./turn-evidence";
 import { deviceKey as keyOf, mergeLive } from "./workbench-state";
 
 interface ComposerOptions {
@@ -22,6 +23,8 @@ interface ComposerOptions {
 }
 
 type Session = { ready: boolean; resumeError?: string; historyError?: string };
+type TurnLookup = { turnId: string; maxPages: number; current: () => boolean };
+type TurnLookupResult = "found" | "more" | "missing" | "cancelled";
 type CommandLock = { token: symbol; label: string; phase: "reply" | "startingTurn" | "runningTurn"; turnId?: string };
 
 const conflictingTurnIds = (active?: string, completed?: string) =>
@@ -65,7 +68,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const [models, setModels] = useState<Json[]>([]);
   const [executor, setExecutor] = useState<{ device: string; environment: Json } | null>(null);
   const environment = executor?.device === device ? executor.environment : null;
-  const [historyView, setHistoryView] = useState({ summary: false, deferOutput: false });
   const [historyHit, setHistoryHit] = useState<(SearchHit & { key: string }) | null>(null);
   const historyHitKey = useRef<string | null>(null);
   const steeringRequests = useRef(new Set<string>());
@@ -87,7 +89,6 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const [search, setSearch] = useState("");
   const [opening, setOpening] = useState(false);
 
-  const [olderCursor, setOlderCursor] = useState<string | null>(null);
   const [environmentRevision, setEnvironmentRevision] = useState(0);
   const { catalog: projectCatalog, catalogs: projectCatalogs, loading: projectsLoading, error: projectsError, refresh: refreshProjects } = useProjectCatalog(device, available);
   const refreshTargets = useRef(new Set<string>());
@@ -177,7 +178,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       setArchiveExpanded(false);
       setThreads(projectThreadPage(device, [], "", false));
       setArchivedThreads([]);
-      setSelected(restore?.id || null); setExecutor(null); setModels([]); setPermissions(null); setSearch(""); setOlderCursor(null);
+      setSelected(restore?.id || null); setExecutor(null); setModels([]); setPermissions(null); setSearch("");
     }
     ++openEpoch.current;
     flushEvents();
@@ -210,18 +211,21 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     return () => { stopped = true; };
   }, [device, available, environmentRevision, flushEvents, refreshApprovals, updateSessions]);
 
-  const open = useCallback(async (id: string, archivedHint?: boolean, options: { preserveHistory?: boolean; hit?: SearchHit; summary?: Json } = {}) => {
+  const open = useCallback(async (id: string, archivedHint?: boolean, options: { preserveHistory?: boolean; hit?: SearchHit; summary?: Json; cachedTurnId?: string } = {}) => {
     const target = active.current.device;
-    if (!active.current.available) return;
     id = migrations.threadIdsByDraft.get(keyOf(target, id)) ?? id;
     flushEvents();
     const key = keyOf(target, id);
+    const previous = readCache(key);
+    const cachedTurn = options.cachedTurnId && (previous?.turns as Json[] | undefined)
+      ?.find(turn => turn.id === options.cachedTurnId && finishedTurn(turn));
+    const useCachedHistory = !!cachedTurn && (!active.current.available || !previous?.relayHistoryView?.search);
+    if (!active.current.available && !useCachedHistory) return;
     if (archiveMutations.current.has(key)) return;
     const archived = archivedHint ?? archiveFlags.current[key] ?? false;
     if (archiveFlags.current[key] !== undefined && archiveFlags.current[key] !== archived) return;
-    const previous = readCache(key);
-    const preserveHistory = !!options.preserveHistory && !!previous;
-    const retainedTurns: Json[] = preserveHistory ? previous.turns || [] : [];
+    const preserveHistory = useCachedHistory || (!!options.preserveHistory && !!previous);
+    const retainedTurns: Json[] = (preserveHistory ? previous?.turns : undefined) ?? [];
     const commandAtOpen = commandLocks.current[key];
     const epoch = ++openEpoch.current;
     const current = () => epoch === openEpoch.current && target === active.current.device && active.current.available;
@@ -234,13 +238,14 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (!preserveHistory) {
       setPermissions(null);
       if (historyHitKey.current !== key) {
-        setOlderCursor(null);
         historyHitKey.current = null;
         setHistoryHit(null);
       }
     }
     const summary = options.summary ?? (archived ? archivedListed.current : listed.current).find(thread => thread.id === id);
-    if (!preserveHistory) setCache(previous => ({ ...previous, [key]: { ...summary, ...previous[key], id, relayArchived: archived, turns: previous[key]?.turns || [] } }));
+    if (!preserveHistory) setCache(previous => ({ ...previous, [key]: { ...summary, ...previous[key], id, relayArchived: archived,
+      turns: previous[key]?.turns || [], relayOlderCursor: historyHitKey.current === key ? previous[key]?.relayOlderCursor : null } }));
+    if (!active.current.available) { setOpening(false); return; }
     try {
       let result: Json | undefined;
       let resumeError = "", historyError = "";
@@ -258,9 +263,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         // Local drafts and newly started sessions have no persisted history yet.
         thread = { ...newThreads.current[key], ...thread };
         newThreads.current[key] = { ...thread, relayHistoryPending: true };
-        setCache(previous => ({ ...previous, [key]: { ...previous[key], ...thread, turns: previous[key]?.turns || [], interrupted: false } }));
+        setCache(previous => ({ ...previous, [key]: { ...previous[key], ...thread, turns: previous[key]?.turns || [], interrupted: false, relayOlderCursor: null } }));
         setPermissions({ approvalPolicy: result.approvalPolicy, sandbox: result.sandbox, model: result.model, reasoningEffort: result.reasoningEffort });
-        setOlderCursor(null);
         historyHitKey.current = null;
         setHistoryHit(null);
         updateSessions(next => next.set(key, { ready: true }));
@@ -283,7 +287,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         summary: !!options.hit || (capabilities?.itemHistory === true && thread.historyMode === "paginated"),
         deferOutput: capabilities?.deferredItemOutput === true,
       };
-      const history = await (options.hit
+      const history = useCachedHistory ? null : await (options.hit
         ? readSearchHit(target, id, options.hit, historyView.deferOutput, current)
         : readThreadHistory(target, id, retainedTurns, current, { summary: historyView.summary, paged: capabilities?.turnHistory !== false })
       ).catch(error => {
@@ -294,29 +298,31 @@ export function useWorkbench(device: string, available: boolean, onError: (error
       if (history?.kind === "full") thread = history.thread;
       else if (history?.kind === "paged") thread = { ...thread, turns: history.turns };
       const latest = (thread.turns || []).at(-1);
-      if (!options.hit && commandAtOpen?.phase === "runningTurn" && commandLocks.current[key] === commandAtOpen
+      if (!options.hit && !useCachedHistory && commandAtOpen?.phase === "runningTurn" && commandLocks.current[key] === commandAtOpen
         && !historyError && thread.status?.type !== "active" && liveTurns.current[key]?.status !== "inProgress"
         && !(thread.turns || []).some((turn: Json) => turn.status === "inProgress")) updateCommand(key);
-      if (!options.hit) {
+      if (!options.hit && !useCachedHistory) {
         if (historyError) pauseQueue(key, "会话历史未同步完整，请重新读取后继续队列");
         else if (latest && ["failed", "interrupted"].includes(latest.status)) pauseQueue(key, "上个回合未正常完成，队列已暂停");
       }
-      if (history) {
-        setHistoryView(historyView);
+      if (history || useCachedHistory) {
         historyHitKey.current = options.hit ? key : null;
         setHistoryHit(options.hit ? { ...options.hit, key } : null);
       }
       flushEvents();
       const touched = turnsSince(key, startedAt);
-      if (history?.kind === "full") setOlderCursor(null);
-      else if (history?.nextCursor !== undefined) setOlderCursor(history.nextCursor);
+      const cursor = history?.kind === "full" ? null : history?.nextCursor;
       // Merge live snapshots; replaying deltas onto a fetched snapshot can duplicate text.
       setCache(previous => {
-        const history = { ...previous[key], ...thread, turns: historyError ? previous[key]?.turns || thread.turns || [] : thread.turns || [] };
+        const saved = { ...previous[key], ...thread,
+          turns: historyError || useCachedHistory ? previous[key]?.turns || thread.turns || [] : thread.turns || [],
+          ...(cursor !== undefined ? { relayOlderCursor: cursor } : {}),
+          ...(history ? { relayHistoryView: { ...historyView, search: !!options.hit } } : {}),
+        };
         if (options.hit) {
           for (const turn of previous[key]?.turns || []) if (turn.status === "inProgress") touched.add(turn.id);
         }
-        return { ...previous, [key]: { ...mergeLive(history, previous[key], touched), interrupted: false, relayArchived: archived } };
+        return { ...previous, [key]: { ...mergeLive(saved, previous[key], touched), interrupted: false, relayArchived: archived } };
       });
       if (result && !archived) {
         const draftKey = draftKeyFor(target, id);
@@ -361,7 +367,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     if (active.current.selected === id) {
       ++openEpoch.current;
       active.current = { ...active.current, selected: null };
-      setSelected(null); setOpening(false); setOlderCursor(null); setPermissions(null);
+      setSelected(null); setOpening(false); setPermissions(null);
     }
   }, [refreshThreadLists, setArchivedThreads, setCache, setThreads, updateSessions]);
 
@@ -547,7 +553,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     active.current = { ...active.current, selected: id };
     setCache(previous => ({ ...previous, [key]: thread }));
     selection.current[target] = { id: thread.id, archived: false };
-    setSelected(thread.id); setOpening(false); setSearch(""); setOlderCursor(null);
+    setSelected(thread.id); setOpening(false); setSearch("");
     setPermissions({ model });
     updateSessions(next => next.set(key, { ready: true }));
   };
@@ -698,6 +704,9 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   };
   const selectedKey = selected ? keyOf(device, selected) : null;
   const thread = selectedKey ? cache[selectedKey] : undefined;
+  const olderCursor = (thread?.relayOlderCursor as string | null | undefined) ?? null;
+  const summaryHistory = thread?.relayHistoryView?.summary === true;
+  const deferOutput = thread?.relayHistoryView?.deferOutput === true;
   const session = selectedKey ? sessions.get(selectedKey) : undefined;
   const draftKey = draftKeyFor(device, selected || "");
   const choice = composerOptions[draftKey];
@@ -764,31 +773,44 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     await call(target, "relay/approval", { id, result });
     if (processEpoch.current[target] === generation) updateApproval(target, String(id));
   };
-  const older = async () => {
-    if (!selected || !olderCursor || opening || !available) return;
-    const target = device, id = selected, key = keyOf(device, selected), cursor = olderCursor;
+  const older = async (lookup?: TurnLookup): Promise<TurnLookupResult> => {
+    if (!selected || opening || !available) return "cancelled";
+    if (!olderCursor) return "missing";
+    const target = device, id = selected, key = keyOf(device, selected);
     const epoch = openEpoch.current;
-    if (olderRead.current === epoch) return;
+    if (olderRead.current === epoch) return "cancelled";
     olderRead.current = epoch;
-    const current = () => epoch === openEpoch.current && active.current.available && active.current.device === target && active.current.selected === id;
+    const sameSession = () => epoch === openEpoch.current && active.current.available && active.current.device === target && active.current.selected === id;
+    const current = () => sameSession() && (!lookup || lookup.current());
+    const seen = new Set<string>();
+    let cursor: string | null = olderCursor;
     setOpening(true);
     try {
-      const page = await readTurnPage(target, id, cursor, { summary: historyView.summary });
-      if (!current()) return;
-      setOlderCursor(page.nextCursor);
-      setCache(previous => {
-        const thread = previous[key]; if (!thread) return previous;
-        const known = new Set((thread.turns as Json[]).map(turn => turn.id));
-        const old = page.turns.filter(turn => !known.has(turn.id));
-        return { ...previous, [key]: { ...thread, turns: [...old, ...thread.turns] } };
-      });
-    } catch (error) { if (current()) onErrorRef.current(message(error)); }
-    finally {
+      for (let remaining = lookup?.maxPages ?? 1; cursor && remaining > 0; remaining--) {
+        if (seen.has(cursor)) throw new Error("Codex 返回了重复的历史分页游标");
+        seen.add(cursor);
+        const page = await readTurnPage(target, id, cursor, { summary: summaryHistory });
+        if (!current()) return "cancelled";
+        cursor = page.nextCursor;
+        setCache(previous => {
+          const thread = previous[key]; if (!thread) return previous;
+          const known = new Set((thread.turns as Json[]).map(turn => turn.id));
+          const old = page.turns.filter(turn => !known.has(turn.id));
+          return { ...previous, [key]: { ...thread, turns: [...old, ...thread.turns], relayOlderCursor: page.nextCursor } };
+        });
+        if (lookup && page.turns.some(turn => turn.id === lookup.turnId && finishedTurn(turn))) return "found";
+      }
+      return cursor ? "more" : "missing";
+    } catch (error) {
+      if (!current()) return "cancelled";
+      if (lookup) throw error;
+      onErrorRef.current(message(error));
+      return "cancelled";
+    } finally {
       if (olderRead.current === epoch) olderRead.current = null;
-      if (current()) setOpening(false);
+      if (epoch === openEpoch.current) setOpening(false);
     }
   };
-  const { deferOutput } = historyView;
   const loadTurnItems = useCallback(async (turnId: string, cursor: string | null) => {
     if (!selected || !selectedKey || !available || opening) return;
     const key = selectedKey, epoch = openEpoch.current;
@@ -829,6 +851,8 @@ export function useWorkbench(device: string, available: boolean, onError: (error
     threads, selected, thread, draftKey,
     models, environment, permissions, requests: available ? approvals.devices[device]?.requests ?? [] : [],
     approvals, queues, projectCatalogs,
+    cachedDeliveryTurn: (target: string, id: string, turnId: string) =>
+      cache[keyOf(target, id)]?.turns?.find((turn: Json) => turn.id === turnId && finishedTurn(turn)) as Json | undefined,
     inboxThread: (target: string, id: string) => cache[keyOf(target, id)] ?? (target === device
       ? threads.find(thread => thread.id === id) ?? archivedThreads.find(thread => thread.id === id) : undefined),
     historyHit: historyHit?.key === selectedKey ? historyHit : null, loadTurnItems, loadItemOutput,

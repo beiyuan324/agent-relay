@@ -98,7 +98,10 @@ object RelayNative {
             method == "turn/completed" -> {
                 val turn = params.optJSONObject("turn") ?: JSONObject()
                 val title = when (turn.optString("status")) { "failed" -> "任务执行失败"; "interrupted" -> "任务已停止"; else -> "任务已完成" }
-                notify("turn:" + device + ":" + turn.optString("id", params.optString("turnId")), "completion", title, "打开 Relay 查看结果", target)
+                val turnId = turn.optString("id").ifBlank { params.optString("turnId") }
+                if (turnId.isNotBlank()) target.put("turnId", turnId)
+                val key = "turn:" + device + ":" + target.optString("threadId") + ":" + turnId
+                notify(key, "completion", title, "打开 Relay 查看结果", target)
             }
         }
     }
