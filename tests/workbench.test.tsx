@@ -412,6 +412,46 @@ it("flushes a large event immediately instead of retaining an oversized frame ba
   act(() => { vi.advanceTimersByTime(100); });
   expect(result.current.thread?.turns[0].items[0].text.length).toBe(text.length);
 });
+it("preserves history item reads while an older turn page loads", async () => {
+  const itemPage = deferred(), output = deferred(), olderPage = deferred();
+  const item = { id: "command", type: "commandExecution" };
+  rpc.mockImplementation(async (_device: string, method: string, params: Json) => {
+    if (method === "thread/resume") return {
+      thread: { id: params.threadId, historyMode: "paginated" }, relayCapabilities: { itemHistory: true, deferredItemOutput: true },
+    };
+    if (method === "thread/turns/list") return params.cursor ? olderPage.promise : {
+      data: [{ id: "turn", status: "completed", itemsView: "summary", items: [{ ...item, relayOutputDeferred: true }] }], nextCursor: "older",
+    };
+    if (method === "thread/items/list") return itemPage.promise;
+    if (method === "thread/items/read") return output.promise;
+    return { data: [], requests: [] };
+  });
+  const { result } = renderHook(() => useWorkbench("local", true, vi.fn()));
+  await settle();
+  await act(async () => { await result.current.open("thread"); });
+
+  let items!: Promise<void>, full!: Promise<void>, older!: Promise<void>;
+  act(() => {
+    items = result.current.loadTurnItems("turn", null);
+    full = result.current.loadItemOutput("turn", item.id);
+    older = result.current.older();
+    void result.current.older();
+  });
+
+  await act(async () => {
+    output.resolve({ data: [{ turnId: "turn", item: { ...item, aggregatedOutput: "完整输出" } }] });
+    await full;
+    itemPage.resolve({ data: [{ turnId: "turn", item, outputDeferred: true }], nextCursor: null });
+    await items;
+    olderPage.resolve({ data: [{ id: "older-turn", status: "completed", items: [] }], nextCursor: null });
+    await older;
+  });
+  const turns = result.current.thread?.turns;
+  expect(turns.map((turn: Json) => turn.id)).toEqual(["older-turn", "turn"]);
+  expect(turns[1]).toMatchObject({ itemsView: "full", items: [{ aggregatedOutput: "完整输出", relayOutputDeferred: false }] });
+  expect(rpc.mock.calls.filter(([, method, params]) => method === "thread/turns/list" && params.cursor)).toHaveLength(1);
+});
+
 it("rejects older-page responses after reopening the same session", async () => {
   const old = deferred(), onError = vi.fn();
   const { result } = renderHook(() => useWorkbench("local", true, onError));

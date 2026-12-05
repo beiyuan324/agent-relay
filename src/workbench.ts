@@ -94,6 +94,7 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const selection = useRef<Record<string, { id: string; archived: boolean }>>({});
   const previousDevice = useRef(device);
   const openEpoch = useRef(0);
+  const olderRead = useRef<number | null>(null);
   const processEpoch = useRef<Record<string, number>>({});
   const liveTurns = useRef<Record<string, { id?: string; status: string; sequence: number }>>({});
   const onErrorRef = useRef(onError); onErrorRef.current = onError;
@@ -772,9 +773,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
   const older = async () => {
     if (!selected || !olderCursor || opening || !available) return;
     const target = device, id = selected, key = keyOf(device, selected), cursor = olderCursor;
-    const epoch = ++openEpoch.current;
-    const generation = processEpoch.current[target] || 0;
-    const current = () => epoch === openEpoch.current && generation === (processEpoch.current[target] || 0) && active.current.available && active.current.device === target && active.current.selected === id;
+    const epoch = openEpoch.current;
+    if (olderRead.current === epoch) return;
+    olderRead.current = epoch;
+    const current = () => epoch === openEpoch.current && active.current.available && active.current.device === target && active.current.selected === id;
     setOpening(true);
     try {
       const page = await readTurnPage(target, id, cursor, { summary: historyView.summary });
@@ -787,7 +789,10 @@ export function useWorkbench(device: string, available: boolean, onError: (error
         return { ...previous, [key]: { ...thread, turns: [...old, ...thread.turns] } };
       });
     } catch (error) { if (current()) onErrorRef.current(message(error)); }
-    finally { if (current()) setOpening(false); }
+    finally {
+      if (olderRead.current === epoch) olderRead.current = null;
+      if (current()) setOpening(false);
+    }
   };
   const { deferOutput } = historyView;
   const loadTurnItems = useCallback(async (turnId: string, cursor: string | null) => {
