@@ -6,7 +6,6 @@ use tokio::{io::{AsyncBufReadExt, AsyncWriteExt, BufReader}, process::Command, s
 use tokio_util::sync::CancellationToken;
 pub use crate::discovery::discover;
 
-const PENDING_COMMAND: &str = "relay:pending-command";
 
 pub struct Codex {
     installation: Mutex<Installation>,
@@ -24,7 +23,7 @@ struct Client {
     pending: PendingRequests,
     version: OnceLock<String>,
     approvals: StdMutex<HashMap<String, Approval>>,
-    active: StdMutex<HashMap<String, String>>,
+    active: StdMutex<HashMap<String, ActiveTurn>>,
     unmaterialized: StdMutex<HashMap<String, Value>>,
     archived: StdMutex<HashSet<String>>,
     resume_lock: Mutex<()>,
@@ -32,6 +31,13 @@ struct Client {
     ended: CancellationToken,
     process_exited: CancellationToken,
 }
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum ActiveTurn {
+    Starting,
+    WaitingForCommandTurn,
+    Running(Option<String>),
+}
+
 fn lock<T>(m: &StdMutex<T>) -> std::sync::MutexGuard<'_, T> { m.lock().unwrap_or_else(|e| e.into_inner()) }
 
 async fn write_loop<W: tokio::io::AsyncWrite + Unpin>(mut stdin: W, mut writes: mpsc::Receiver<WriteJob>, writer_stop: CancellationToken) {
@@ -144,10 +150,14 @@ impl Codex {
                             "turn/started" => {
                                 if let (Some(thread), Some(turn)) = (msg["params"]["threadId"].as_str(), msg["params"]["turn"]["id"].as_str()) {
                                     lock(&reader_client.unmaterialized).remove(thread);
-                                    lock(&reader_client.active).insert(thread.into(),turn.into());
+                                    lock(&reader_client.active).insert(thread.into(), ActiveTurn::Running(Some(turn.into())));
                                 }
                             }
-                            "turn/completed" => { if let Some(thread) = msg["params"]["threadId"].as_str() { lock(&reader_client.active).remove(thread); } }
+                            "turn/completed" => {
+                                if let Some(thread) = msg["params"]["threadId"].as_str() {
+                                    reader_client.complete_turn(thread, msg["params"]["turn"]["id"].as_str());
+                                }
+                            }
                             "thread/archived" => {
                                 if let Some(thread) = msg["params"]["threadId"].as_str() {
                                     lock(&reader_client.archived).insert(thread.into());
@@ -388,7 +398,7 @@ impl Codex {
                 ensure!(!lock(&client.approvals).values().any(|approval| approval.message["params"]["threadId"].as_str() == Some(thread.as_str())), "请先处理此会话的待办审批");
             }
             if matches!(method, "thread/compact/start" | "thread/fork") { ensure!(!lock(&client.unmaterialized).contains_key(&thread), "发送首条消息后才可执行此命令"); }
-            if starts_work { return client.start_turn(&thread, method, params, PENDING_COMMAND).await; }
+            if starts_work { return client.start_turn(&thread, method, params).await; }
             if method == "thread/fork" { params["excludeTurns"] = json!(true); params["deferGoalContinuation"] = json!(true); }
             return client.request(method, params).await;
         }
@@ -438,7 +448,7 @@ impl Codex {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?.to_string();
             let _start_guard=client.lock_thread(&thread).await;
             ensure!(!lock(&client.active).contains_key(&thread), "此会话已有回合正在运行");
-            return client.start_turn(&thread, method, params, "").await;
+            return client.start_turn(&thread, method, params).await;
         }
         let mut result = if method == "thread/resume" {
             let thread = params["threadId"].as_str().ok_or_else(||anyhow!("缺少会话标识"))?;
@@ -506,12 +516,20 @@ impl Client {
             Err(_) => bail!("Codex 请求超时；不会自动重发，请刷新会话确认提交结果"),
         }
     }
-    async fn start_turn(&self, thread: &str, method: &str, params: Value, marker: &str) -> Result<Value> {
+    fn complete_turn(&self, thread: &str, turn_id: Option<&str>) {
+        let mut active = lock(&self.active);
+        if let (Some(ActiveTurn::Running(Some(running))), Some(completed)) = (active.get(thread), turn_id) {
+            if running != completed { return; }
+        }
+        active.remove(thread);
+    }
+
+    async fn start_turn(&self, thread: &str, method: &str, params: Value) -> Result<Value> {
         self.resume(thread).await?;
         {
             let mut active = lock(&self.active);
             ensure!(!active.contains_key(thread), "此会话已有回合正在运行");
-            active.insert(thread.into(), marker.into());
+            active.insert(thread.into(), ActiveTurn::Starting);
         }
         let response = self.request(method, params).await;
         match &response {
@@ -519,18 +537,22 @@ impl Client {
                 let turn = &value["turn"];
                 if let Some(id) = turn["id"].as_str() {
                     lock(&self.unmaterialized).remove(thread);
-                    let mut active = lock(&self.active);
-                    // 完成事件可能先于回执，新的回合也可能已经启动。
-                    if let Some(current) = active.get_mut(thread) {
-                        if terminal_turn_status(turn).is_some() {
-                            if current == marker || current == id { active.remove(thread); }
-                        } else if current == marker {
-                            *current = id.into();
-                        }
+                    if terminal_turn_status(turn).is_some() {
+                        self.complete_turn(thread, Some(id));
+                    } else if let Some(current @ ActiveTurn::Starting) = lock(&self.active).get_mut(thread) {
+                        *current = ActiveTurn::Running(Some(id.into()));
+                    }
+                } else if method != "turn/start" {
+                    // 压缩等命令可以先确认请求，再通过通知报告回合。
+                    if let Some(current @ ActiveTurn::Starting) = lock(&self.active).get_mut(thread) {
+                        *current = ActiveTurn::WaitingForCommandTurn;
                     }
                 }
             }
-            Err(_) => { lock(&self.active).remove(thread); }
+            Err(_) => {
+                let mut active = lock(&self.active);
+                if active.get(thread) == Some(&ActiveTurn::Starting) { active.remove(thread); }
+            }
         }
         response
     }
@@ -549,14 +571,14 @@ impl Client {
         let mut active = lock(&self.active);
         // Turn notifications received during resume are newer than its snapshot.
         if active.get(id).cloned() != observed_active { return Ok(result); }
-        if !active.get(id).is_some_and(|turn| turn.as_str() == PENDING_COMMAND) { active.remove(id); }
-        if result["thread"]["status"]["type"]=="active" { active.insert(id.into(),String::new()); }
-        if let Some(turns) = result["thread"]["turns"].as_array() {
-            for turn in turns {
-                if turn["status"] == "inProgress" {
-                    if let Some(turn_id) = turn["id"].as_str() { active.insert(id.into(),turn_id.into()); }
-                }
-            }
+        let turn_id = result["thread"]["turns"].as_array().into_iter().flatten()
+            .filter(|turn| turn["status"] == "inProgress")
+            .filter_map(|turn| turn["id"].as_str())
+            .last();
+        if turn_id.is_some() || result["thread"]["status"]["type"] == "active" {
+            active.insert(id.into(), ActiveTurn::Running(turn_id.map(str::to_owned)));
+        } else if active.get(id) != Some(&ActiveTurn::WaitingForCommandTurn) {
+            active.remove(id);
         }
         Ok(result)
     }
@@ -617,6 +639,78 @@ mod tests {
             actor.await.unwrap();
             assert_eq!(result["turn"]["status"], "failed");
             assert!(!codex.has_pending_work().await, "{method}");
+        }
+    }
+
+    #[tokio::test]
+    async fn command_without_a_turn_id_stays_active_across_an_idle_resume() {
+        let (writer, mut writes) = mpsc::channel(4);
+        let client = client(writer);
+        let codex = Codex::new(String::new());
+        *codex.client.lock().await = Some(client.clone());
+        let responding = client.clone();
+        let actor = tokio::spawn(async move {
+            let resume = json!({"thread":{"id":"thread","status":{"type":"idle"}}});
+            for (method, result) in [
+                ("thread/resume", resume.clone()), ("thread/compact/start", json!({})), ("thread/resume", resume),
+            ] {
+                let job = writes.recv().await.unwrap();
+                let request: Value = serde_json::from_slice(&job.data).unwrap();
+                assert_eq!(request["method"], method);
+                responding.pending.resolve(request["id"].as_str().unwrap(), || Ok(result));
+                job.done.send(Ok(())).unwrap();
+            }
+        });
+
+        codex.call("thread/compact/start", json!({"threadId":"thread"})).await.unwrap();
+        codex.call("thread/resume", json!({"threadId":"thread"})).await.unwrap();
+        actor.await.unwrap();
+        assert!(codex.has_pending_work().await);
+
+        client.complete_turn("thread", Some("compaction"));
+        assert!(!codex.has_pending_work().await);
+    }
+
+    #[test]
+    fn completion_preserves_a_different_known_turn() {
+        let (writer, _) = mpsc::channel(4);
+        let client = client(writer);
+        let running = ActiveTurn::Running(Some("current-turn".into()));
+        lock(&client.active).insert("thread".into(), running.clone());
+        client.complete_turn("thread", Some("earlier-turn"));
+        assert_eq!(lock(&client.active).get("thread"), Some(&running));
+
+        client.complete_turn("thread", Some("current-turn"));
+        assert!(!lock(&client.active).contains_key("thread"));
+
+        lock(&client.active).insert("thread".into(), ActiveTurn::Running(None));
+        client.complete_turn("thread", Some("known-on-completion"));
+        assert!(!lock(&client.active).contains_key("thread"));
+    }
+
+    #[tokio::test]
+    async fn a_failed_start_only_releases_its_own_reservation() {
+        for notified in [false, true] {
+            let (writer, mut writes) = mpsc::channel(4);
+            let client = client(writer);
+            lock(&client.unmaterialized).insert("thread".into(), json!({"thread":{"id":"thread"}}));
+            let codex = Codex::new(String::new());
+            *codex.client.lock().await = Some(client.clone());
+            let actor_client = client.clone();
+            let actor = tokio::spawn(async move {
+                let job = writes.recv().await.unwrap();
+                let request: Value = serde_json::from_slice(&job.data).unwrap();
+                assert_eq!(request["method"], "turn/start");
+                if notified {
+                    lock(&actor_client.active).insert("thread".into(), ActiveTurn::Running(Some("observed-turn".into())));
+                }
+                actor_client.pending.resolve(request["id"].as_str().unwrap(), || Err(ReplyError::Relay("启动请求失败".into())));
+                job.done.send(Ok(())).unwrap();
+            });
+            let result = codex.call("turn/start", json!({"threadId":"thread","input":[]})).await;
+            actor.await.unwrap();
+            assert!(result.is_err());
+            assert_eq!(codex.has_pending_work().await, notified);
         }
     }
 
