@@ -231,20 +231,21 @@ export default function App() {
     }
   }, [drafts]);
   useAndroidResume(refreshSnapshot, target => {
-    if (target?.uri) {
-      clearTaskNavigation();
-      openPair(target.uri);
-    } else if (target?.device) {
+    if (target?.uri || target?.device) {
       clearTaskNavigation();
       setError("");
-      setDialog(null);
       setDetailId(null);
       setComposerOptions(false);
       setReference(null);
       setCommandDialog(null);
       setSidebarOverlay(false);
-      setDeviceId(target.device);
-      setPendingTarget(target);
+      setInspector(false);
+      if (target.uri) openPair(target.uri);
+      else if (target.device) {
+        setDialog(null);
+        setDeviceId(target.device);
+        setPendingTarget(target);
+      }
     } else if (workbench.selected && available) workbench.refresh();
   }, setError);
   useEffect(() => {
@@ -300,7 +301,7 @@ export default function App() {
     else if (approvalSheet) setApprovalSelection(null);
     else if (deliveryTurn) setDelivery(null);
     else if (composerOptions) setComposerOptions(false);
-    else if (document.querySelector('[role="combobox"][aria-expanded="true"]')) document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+    else if (composer.current?.getAttribute("aria-expanded") === "true") composer.current.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
     else if (sidebarOverlay) setSidebarOverlay(false);
     else if (inspector) setInspector(false);
     else if (mobile && mobilePage === "conversation") { clearTaskNavigation(); setMobilePage("list"); }

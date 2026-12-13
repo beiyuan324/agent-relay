@@ -136,4 +136,7 @@
   .is-android .app-shell { grid-template-columns: 64px 260px minmax(0,1fr); }
   .is-android .composer-selectors select { max-width: 150px; }
 }
+@media (min-width:700px) and (max-width:799px) {
+  .toolbar-trailing .execution-device.is-offline span:not(.status-dot,.execution-connection) { display: none; }
+}
 @media (hover:none) { .thread-archive,.device-more { opacity: 1; } }

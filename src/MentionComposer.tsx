@@ -202,7 +202,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
         {loading && <div className="mention-loading"><Loader2 size={14} className="spin" />正在读取候选…</div>}
       </div>
       {!skillsOnly && !cwd && (tab === "all" || tab === "files") && <div className="mention-search-hint" role="status">当前会话未提供项目路径，无法搜索文件。</div>}
-      {!!errors.length && <details className="mention-query-errors"><summary>部分候选暂不可用</summary>{errors.map((error, index) => <p key={index}>{error}</p>)}</details>}
+      {!!errors.length && <details className="mention-query-errors"><summary onMouseDown={event => event.preventDefault()}>部分候选暂不可用</summary>{errors.map((error, index) => <p key={index}>{error}</p>)}</details>}
     </div>, document.body)}
     <textarea ref={inputRef} aria-label={"向 " + deviceName + " 发送消息"} role="combobox" aria-autocomplete="list" aria-haspopup="listbox" aria-expanded={popupOpen} aria-controls={popupOpen ? menuId : undefined} aria-activedescendant={slashOpen && slashOptions[selectedSlashIndex] ? menuId + "-" + selectedSlashIndex : open && options[activeIndex] ? menuId + "-" + activeIndex : undefined} placeholder={placeholder} value={draft.text} rows={compact ? 1 : 2}
       readOnly={readOnly}
