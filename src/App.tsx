@@ -18,7 +18,7 @@ import { EMPTY_DRAFT, editDraft, insertMention, type ComposerDraft } from "./men
 import { resolveComposerModel } from "./composer-model";
 import { readSkillCatalog } from "./skill-catalog";
 import { readMcpCatalog } from "./executor-catalog";
-import { SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
+import { commandMenuText, SLASH_COMMANDS, expandPrompt, parseSlash, type SlashCommand } from "./slash-commands";
 import { CommandDialog, goalLabel, type CommandDialogState } from "./CommandDialog";
 import { referenceKind, type MessageReference } from "./message-text";
 import { Inspector, Transcript } from "./Transcript";
@@ -536,8 +536,8 @@ export default function App() {
   const openCommands = () => {
     if (!canCompose) return;
     if (mobile) setMobilePage("conversation");
-    const body = draft.startsWith("/") ? draft.replace(/^\/[^\s]*\s*/, "") : draft;
-    setDrafts(previous => ({ ...previous, [key]: editDraft(draftState, "/" + (body ? " " + body : "")) }));
+    const menuText = commandMenuText(draft, commands);
+    setDrafts(previous => ({ ...previous, [key]: editDraft(draftState, menuText) }));
     window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(1, 1); });
   };
   const shortcuts = useRef({ canCreate, modalOpen, sidebarOverlay, inspectorDrawer, canCompose, openCommands });
@@ -863,7 +863,7 @@ export default function App() {
       void workbench.open(thread.id, archived, { hit, summary: thread });
     }} />}
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
-    {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />两台电脑安装 Relay 和 Codex，并分别完成本机登录。</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。{mobile && "点按电脑图标查看设备详情。"}</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
+    {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />{android ? "在执行电脑上安装 Relay 和 Codex，登录 Codex。手机使用 Relay 加入电脑创建的邀请。" : "两台电脑安装 Relay 和 Codex，并分别完成本机登录。"}</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。{mobile && "点按电脑图标查看设备详情。"}</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
     {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => {
       setReferenceCopy(null);
       void copyText(reference.href).then(() => setReferenceCopy({ target: reference })).catch(error => setReferenceCopy({ target: reference, error: message(error) }));

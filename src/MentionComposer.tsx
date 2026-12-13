@@ -6,7 +6,7 @@ import type { Json } from "./relay-types";
 import { folderName, message } from "./presentation";
 import { editDraft, fileTarget, insertMention, matchesMention, mentionTrigger, removeMention, validMentions, type ComposerDraft, type MentionKind, type MentionTarget } from "./mentions";
 
-import { matchesCommand, slashTrigger, type SlashCommand } from "./slash-commands";
+import { commandMenuText, matchesCommand, slashTrigger, type SlashCommand } from "./slash-commands";
 import { readSkillCatalog } from "./skill-catalog";
 import { readAppCatalog } from "./executor-catalog";
 
@@ -247,7 +247,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
       }} />
     {!!validMentions(draft).length && <div className="mention-chips" aria-label="已选引用">{validMentions(draft).map(mention => <span className="mention-chip" key={mention.start + ":" + mention.path} title={mention.path}><TargetIcon kind={mention.kind} /><span>{mention.kind === "skill" ? "$" + mention.name : mention.label}</span><button type="button" aria-label={"移除引用 " + mention.label} onMouseDown={event => event.preventDefault()} onClick={() => { onChange(removeMention(draft, mention)); focusAt(mention.start); }}><X size={12} /></button></span>)}</div>}
     <div className="mention-shortcuts">
-      {onCommand && <button type="button" className="mention-shortcut" disabled={!enabled} aria-label="命令" title="命令 (/)" onMouseDown={event => event.preventDefault()} onClick={() => { const body = draft.text.startsWith("/") ? draft.text.replace(/^\/[^\s]*\s*/, "") : draft.text; onChange(editDraft(draft, "/" + (body ? " " + body : ""))); setDismissed(""); focusAt(1); }}><span className="slash-symbol" aria-hidden="true">/</span></button>}
+      {onCommand && <button type="button" className="mention-shortcut" disabled={!enabled} aria-label="命令" title="命令 (/)" onMouseDown={event => event.preventDefault()} onClick={() => { const menuText = commandMenuText(draft.text, commands); onChange(editDraft(draft, menuText)); setDismissed(""); focusAt(1); }}><span className="slash-symbol" aria-hidden="true">/</span></button>}
       <button type="button" className="mention-shortcut" disabled={!enabled} aria-label="引用文件或应用" title="引用文件或应用 (@)" onMouseDown={event => event.preventDefault()} onClick={() => startReference("@")}><AtSign size={16} /></button>
       <button type="button" className="mention-shortcut" disabled={!enabled} aria-label="使用技能" title="使用技能 ($)" onMouseDown={event => event.preventDefault()} onClick={() => startReference("$")}><Sparkles size={16} /></button>
     </div>

@@ -41,6 +41,12 @@ export function parseSlash(text: string) {
   const match = /^\/([^\s/]+)(?:\s+([\s\S]*))?$/.exec(text.trimStart());
   return match ? { id: match[1].toLowerCase(), argument: (match[2] || "").trim() } : null;
 }
+export function commandMenuText(text: string, commands: SlashCommand[]) {
+  const parsed = parseSlash(text);
+  if (parsed && commands.some(command => command.id === parsed.id)) return "/ " + parsed.argument;
+  if (/^\/(?:\s|$)/.test(text)) return text;
+  return text ? "/ " + text : "/";
+}
 export function matchesCommand(command: SlashCommand, query: string) {
   return [command.id, command.label, command.description, command.keywords || ""].some(value => value.toLowerCase().includes(query));
 }
