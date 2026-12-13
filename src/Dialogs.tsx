@@ -64,7 +64,7 @@ export function DeviceDialog({ device, close, changed, reportRemovalError }: { d
     }
     finally { setBusy(false); }
   };
-  return <Modal title={device.peer?.name || "等待设备加入"} close={close} footer={<>{!remove && !device.approved && device.peer && <button className="primary full" disabled={busy} onClick={() => void action("approve_device")}>信任并确认配对</button>}{remove ? <div className="remove-prompt"><p>取消后立即断开连接，并删除系统中保存的配对密钥。</p><button className="secondary small" disabled={busy} onClick={() => setRemove(false)}>保留配对</button><button className="danger small" disabled={busy} onClick={() => void action("remove_device")}>确认取消配对</button></div> : <div className="dialog-footer"><button className="secondary" disabled={busy || device.state === "credentialMissing"} onClick={() => void action("reconnect_device")}>重新连接</button><button className="danger-text" disabled={busy} onClick={() => setRemove(true)}>取消配对</button></div>}</>}>
+  return <Modal title={device.peer?.name || "等待设备加入"} close={close} footer={<>{error && <p className="error-text" role="alert">{error}</p>}{!remove && !device.approved && device.peer && <button className="primary full" disabled={busy} onClick={() => void action("approve_device")}>信任并确认配对</button>}{remove ? <div className="remove-prompt"><p>取消后立即断开连接，并删除系统中保存的配对密钥。</p><button className="secondary small" disabled={busy} onClick={() => setRemove(false)}>保留配对</button><button className="danger small" disabled={busy} onClick={() => void action("remove_device")}>确认取消配对</button></div> : <div className="dialog-footer"><button className="secondary" disabled={busy || device.state === "credentialMissing"} onClick={() => void action("reconnect_device")}>重新连接</button><button className="danger-text" disabled={busy} onClick={() => setRemove(true)}>取消配对</button></div>}</>}>
     <div className="settings-group">
       <div className="info-row"><span>连接状态</span><strong>{deviceStateLabel(device.state)}</strong></div>
       <div className="info-row"><span>连接方式</span><strong>{device.mode === "lan" ? "局域网直连" : "Workers 中继"}</strong></div>
@@ -78,7 +78,6 @@ export function DeviceDialog({ device, close, changed, reportRemovalError }: { d
     {device.error && <p className="error-text">{device.error}</p>}
     {!device.approved && device.peer && <div className="trust-prompt"><ShieldCheck size={20} /><p>{android ? "核对电脑的名称和设备标识。双方确认后，你可以在手机上操作这台电脑共享的 Codex 项目与会话。" : "双方确认配对后，只要本机开启共享，对方就可以查看、继续和操作你当前用户的全部 Codex 项目与会话。"}</p></div>}
     {device.approved && !device.peerApproved && <p className="hint"><CheckCircle2 size={15} />本机已确认，请在对方设备上确认此配对。</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
   </Modal>;
 }
 
@@ -155,5 +154,5 @@ export function DiagnosticsDialog({ snapshot, codexVersion, close }: { snapshot:
   const [copiedText, setCopiedText] = useState(""), [error, setError] = useState("");
   const text = [`Relay ${appVersion} · ${snapshot?.settings.identity.platform || "桌面预览"}`, codexVersion && `执行端 Codex ${codexVersion}`, snapshot?.listenerError, ...(snapshot?.diagnostics || [])].filter(Boolean).join("\n");
   const copied = copiedText === text;
-  return <Modal title="连接诊断" close={close} wide footer={<button className="secondary full" onClick={() => { setCopiedText(""); setError(""); void copyText(text).then(() => setCopiedText(text)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制诊断信息"}</button>}><pre className="diagnostics">{text}{!snapshot?.diagnostics.length && !snapshot?.listenerError ? "\n暂无连接错误。" : ""}</pre>{error && <p className="error-text">{error}</p>}</Modal>;
+  return <Modal title="连接诊断" close={close} wide footer={<>{error && <p className="error-text" role="alert">{error}</p>}<button className="secondary full" onClick={() => { setCopiedText(""); setError(""); void copyText(text).then(() => setCopiedText(text)).catch(error => setError(message(error))); }}>{copied ? <Check size={15} /> : <Copy size={15} />}{copied ? "已复制" : "复制诊断信息"}</button></>}><pre className="diagnostics">{text}{!snapshot?.diagnostics.length && !snapshot?.listenerError ? "\n暂无连接错误。" : ""}</pre></Modal>;
 }
