@@ -74,10 +74,10 @@ export function DeviceDialog({ device, close, changed, reportRemovalError }: { d
       <div className="info-row"><span>对方确认</span><strong>{device.peerApproved ? "已确认" : "等待对方"}</strong></div>
       <div className="info-row"><span>对方共享</span><strong>{device.peerSharing ? "已启用" : "已暂停"}</strong></div>
     </div>
-    {!device.peer && !device.error && <p className="hint">{device.state === "waiting" ? "请在另一台电脑打开 Relay，选择“加入设备”并粘贴配对链接。" : device.state === "handshaking" ? "正在验证设备身份…" : "正在连接…"}</p>}
+    {!device.peer && !device.error && <p className="hint">{device.state === "waiting" ? "请在对方设备上打开 Relay，选择“加入设备”并粘贴配对链接。" : device.state === "handshaking" ? "正在验证设备身份…" : "正在连接…"}</p>}
     {device.error && <p className="error-text">{device.error}</p>}
     {!device.approved && device.peer && <div className="trust-prompt"><ShieldCheck size={20} /><p>{android ? "核对电脑的名称和设备标识。双方确认后，你可以在手机上操作这台电脑共享的 Codex 项目与会话。" : "双方确认配对后，只要本机开启共享，对方就可以查看、继续和操作你当前用户的全部 Codex 项目与会话。"}</p></div>}
-    {device.approved && !device.peerApproved && <p className="hint"><CheckCircle2 size={15} />本机已确认，请在另一台电脑上确认此配对。</p>}
+    {device.approved && !device.peerApproved && <p className="hint"><CheckCircle2 size={15} />本机已确认，请在对方设备上确认此配对。</p>}
     {error && <p className="error-text" role="alert">{error}</p>}
   </Modal>;
 }

@@ -431,7 +431,7 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .composer-goal>span { display: grid; gap: 4px; flex: 1; min-width: 0; font-size: 12px; }
 .composer-goal small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--secondary); }
 .command-catalog { display: grid; gap: 12px; }
-.command-catalog-row { display: grid; gap: 5px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+.command-catalog-row { display: grid; grid-template-columns: minmax(0,1fr); overflow-wrap: anywhere; gap: 5px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
 .command-catalog-row strong { font-size: 13px; font-weight: 500; }
 .command-catalog-row small { color: var(--secondary); line-height: 1.6; overflow-wrap: anywhere; }
 .goal-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; font-size: 12px; }
