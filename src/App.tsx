@@ -156,7 +156,11 @@ export default function App() {
       if (inspectorDrawer) setInspector(false);
     }
   }, [modalOpen, inspectorDrawer]);
-  const connectionLabel = local ? "本机执行" : !available ? device?.state === "connected" ? "共享已暂停" : "连接已断开" : workbench.opening ? "正在同步会话" : "加密连接";
+  const connectionLabel = local ? "本机执行"
+    : available ? workbench.opening ? "正在同步会话" : "加密连接"
+    : device?.state === "connected" ? "共享已暂停"
+    : reconnectingId === deviceId && device?.state !== "handshaking" ? "正在连接"
+    : device ? deviceStateLabel(device.state) : "连接已断开";
   const openReference = useCallback((reference: MessageReference) => {
     if (referenceKind(reference.href) === "thread") {
       const url = new URL(reference.href), host = url.searchParams.get("hostId");
@@ -813,7 +817,7 @@ export default function App() {
       <header className="workspace-toolbar" data-tauri-drag-region inert={inspectorDrawer}>
         <div className="toolbar-leading">{mobile && <button className="icon-button mobile-back" aria-label="返回会话列表" onClick={() => { clearTaskNavigation(); setMobilePage("list"); }}><ArrowLeft size={22} /></button>}{workbench.thread && <div className="toolbar-title"><strong title={threadTitle(workbench.thread)}>{threadTitle(workbench.thread)}</strong>{workbench.thread.cwd && <button className="toolbar-path" title={`复制项目路径：${workbench.thread.cwd}`} onClick={() => { setCopiedPath(""); void copyText(cwd).then(() => setCopiedPath(cwd)).catch(error => setError(message(error))); }}>{copiedPath === cwd ? "已复制项目路径" : cwd}</button>}</div>}</div>
         <div className="toolbar-trailing">
-          {local ? <div className="execution-device" title={`当前执行电脑：${deviceName}（本机）`}><span className={`status-dot ${available ? "connected" : ""}`} /><Laptop size={13} /><span>{deviceName}</span></div> : <button className={`execution-device ${!available ? "is-offline" : ""}`} aria-label={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} title={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} onClick={() => setDetailId(deviceId)}><span className={`status-dot ${available ? "connected" : ""}`} /><Monitor size={13} /><span>{deviceName}</span>{!available && <span className="execution-connection">{device?.state === "connected" ? "共享已暂停" : "已断开"}</span>}<ChevronDown size={12} /></button>}
+          {local ? <div className="execution-device" title={`当前执行电脑：${deviceName}（本机）`}><span className={`status-dot ${available ? "connected" : ""}`} /><Laptop size={13} /><span>{deviceName}</span></div> : <button className={`execution-device ${!available ? "is-offline" : ""}`} aria-label={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} title={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} onClick={() => setDetailId(deviceId)}><span className={`status-dot ${available ? "connected" : ""}`} /><Monitor size={13} /><span>{deviceName}</span>{!available && <span className="execution-connection">{connectionLabel}</span>}<ChevronDown size={12} /></button>}
           {workbench.thread && <button className="icon-button" aria-label="会话状态" title="会话状态" disabled={!available || !!workbench.commandBusy} onClick={() => { void executeSlash(commands.find(command => command.id === "status")!, true); }}><ShieldCheck size={18} /></button>}
           <button className={`icon-button ${inspector ? "active" : ""}`} aria-label="文件变更检查器" title="文件变更" aria-pressed={inspector} aria-expanded={inspector} aria-controls="file-inspector" onClick={() => { setSidebarOverlay(false); setInspector(previous => !previous); }}><FileCode2 size={18} /></button>
           <button className="icon-button" title="使用帮助" aria-label="使用帮助" onClick={() => setDialog("help")}><CircleHelp size={18} /></button>
