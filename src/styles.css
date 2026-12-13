@@ -512,6 +512,7 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .modal-body { min-height: 0; padding: 20px 24px 24px; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 .modal-body>:first-child { margin-top: 0; }
 .modal-body>:last-child { margin-bottom: 0; }
+.modal-footer>.error-text { max-height: 5.55em; overflow-y: auto; margin: 0; }
 .modal-footer { display: flex; flex-direction: column; flex-shrink: 0; gap: 12px; padding: 16px 24px; background: var(--surface-muted); border-top: 1px solid var(--line); }
 .modal.wide { width: 560px; }
 .modal h2 { font-size: 20px; line-height: 1.5; font-weight: 600; margin-right: 32px; overflow-wrap: anywhere; max-height: 3em; overflow-y: auto; }

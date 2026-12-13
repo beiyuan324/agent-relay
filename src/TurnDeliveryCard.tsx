@@ -76,7 +76,7 @@ export function TurnDeliveryCard({ turn, subtitle, offline, busy, loadItems, loa
     catch (error) { setCopyError(message(error)); }
   };
   return <Modal title="回合交付卡" subtitle={subtitle} close={close} wide
-    footer={<><span role="status">{copyState && copyState === markdown && "已复制"}</span><button className="secondary" disabled={loading} onClick={() => void copy()}><Copy size={15} />复制为 Markdown</button></>}>
+    footer={<>{copyError && <p role="alert" className="error-text">{copyError}</p>}<span role="status">{copyState && copyState === markdown && "已复制"}</span><button className="secondary" disabled={loading} onClick={() => void copy()}><Copy size={15} />复制为 Markdown</button></>}>
     <div className="delivery-meta"><strong>{status}</strong><span>{duration}</span></div>
     {partial && <div className="delivery-incomplete">
       <span role="status">{offline ? "条目未加载完整，连接恢复后可继续读取。" : "条目未加载完整"}</span>
@@ -85,7 +85,7 @@ export function TurnDeliveryCard({ turn, subtitle, offline, busy, loadItems, loa
       </button>
     </div>}
     {loadError && <p role="alert" className="error-text">{loadError}</p>}
-    {copyError && <p role="alert" className="error-text">{copyError}</p>}
+
     <HistoryOutputContext.Provider value={offline || busy ? undefined : itemId => loadOutput(turn.id, itemId)}>
       {(reply.length > 0 || !partial) && <section className="delivery-section">
         <h3>最终答复</h3>
