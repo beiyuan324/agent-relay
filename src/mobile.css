@@ -57,7 +57,8 @@
   .toolbar-title strong { font-size: 16px; }
   .toolbar-path { max-width: 100%; font-size: 11px; min-height: 20px; }
   .toolbar-trailing { gap: 0; }
-  .toolbar-trailing .execution-device { display: none; }
+  .toolbar-trailing .execution-device { min-width: 40px; min-height: 44px; justify-content: center; border: 0; padding: 0; gap: 3px; }
+  .toolbar-trailing .execution-device span:not(.status-dot),.toolbar-trailing .execution-device svg:last-child { display: none; }
   .toolbar-trailing>.icon-button:last-child { display: none; }
   .toolbar-trailing .icon-button { min-width: 40px; min-height: 44px; padding: 0; }
   .conversation-notices .session-banner { padding: 10px 12px; gap: var(--space-2); }
