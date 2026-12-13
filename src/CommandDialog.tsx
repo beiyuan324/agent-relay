@@ -54,7 +54,7 @@ export function CommandDialog({ state, commands, modelOptions, effortOptions, mo
     return () => { stopped = true; };
   }, [state, attempt]);
   const submit = async (payload?: Json) => {
-    if (busy || loading) return;
+    if (busy || loading || (kind === "rename" && !value.trim())) return;
     setBusy(true); setError("");
     try {
       if (kind === "goal" && !payload && budget && (!/^\d+$/.test(budget) || !Number.isSafeInteger(Number(budget)) || Number(budget) <= 0)) throw new Error("Token 预算必须为正整数");

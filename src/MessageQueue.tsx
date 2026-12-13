@@ -2,10 +2,11 @@ import { ListOrdered, Loader2, Pencil, Play, RotateCcw, X } from "lucide-react";
 import type { Ref } from "react";
 import type { QueuedMessage } from "./native-workbench";
 
-export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemove, onResume, sectionRef }: {
+export function MessageQueue({ items, paused, connected, available, canEdit, onEdit, onRemove, onResume, sectionRef }: {
   sectionRef?: Ref<HTMLElement>;
   items: QueuedMessage[];
   paused?: string;
+  connected: boolean;
   available: boolean;
   canEdit: boolean;
   onEdit: (id: string) => void;
@@ -17,7 +18,7 @@ export function MessageQueue({ items, paused, available, canEdit, onEdit, onRemo
   return <section className="message-queue" aria-label="待发消息" ref={sectionRef} tabIndex={-1}>
     <div className="message-queue-heading">
       <ListOrdered size={14} /><strong>待发消息 <span>{items.length}</span></strong>
-      {(paused || !available) && <span className="message-queue-hint" role="status">{paused || "等待连接"}</span>}
+      {(paused || !connected) && <span className="message-queue-hint" role="status">{paused || "等待连接"}</span>}
       {paused && !failed && <button className="text-button" disabled={!available} onClick={() => onResume()}><Play size={12} />继续队列</button>}
     </div>
     <ol className="message-queue-list">{items.map((item, index) => <li className={`queued-message ${item.status}`} key={item.id} aria-busy={item.status === "sending"} title={[item.model, item.effort, item.collaborationMode === "plan" ? "计划模式" : "", item.serviceTier && item.serviceTier !== "default" ? "Fast" : ""].filter(Boolean).join(" · ")}>

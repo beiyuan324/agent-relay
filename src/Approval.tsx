@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useState } from "react";
 import { message } from "./presentation";
 import { ShieldCheck } from "lucide-react";
@@ -6,7 +7,7 @@ import { approvalChoices, approvalLabel, mcpFormContent, mcpFormFields, requeste
 
 function details(value: unknown): string { return JSON.stringify(value, null, 2) || ""; }
 
-export function Approval({ request, deviceName, resolve }: { request: Json; deviceName: string; resolve: (id: string, result: Json) => Promise<void> }) {
+export function Approval({ request, deviceName, resolve, container }: { container?: HTMLElement | null; request: Json; deviceName: string; resolve: (id: string, result: Json) => Promise<void> }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [answers, setAnswers] = useState<Record<string, string>>({});
@@ -33,7 +34,8 @@ export function Approval({ request, deviceName, resolve }: { request: Json; devi
     try { if (fields) void submit({ action: "accept", content: mcpFormContent(fields, formAnswers), _meta: null }); }
     catch (error) { setError(message(error)); }
   };
-  return <section id={"approval-" + request.id} tabIndex={-1} className="approval-card" aria-label="待处理审批" aria-busy={busy}>
+  if (container === null) return null;
+  const card = <section id={"approval-" + request.id} tabIndex={-1} className="approval-card" aria-label="待处理审批" aria-busy={busy}>
     <div className="approval-heading"><ShieldCheck size={18} /><div><strong>{approvalLabel(method)}</strong><p>将在 {deviceName} 上继续{elicitation && p.serverName ? ` · ${p.serverName}` : ""}</p></div></div>
     {p.reason && <p>{p.reason}</p>}
     {p.command && <pre>{Array.isArray(p.command) ? p.command.join(" ") : p.command}</pre>}
@@ -69,4 +71,5 @@ export function Approval({ request, deviceName, resolve }: { request: Json; devi
       {!known && <p className="muted micro">此请求保持待处理。可停止当前回合，并更新 Relay 以支持该审批类型。</p>}
     </div>
   </section>;
+  return container ? createPortal(card, container) : card;
 }
