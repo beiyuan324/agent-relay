@@ -569,7 +569,7 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .codex-detection-result code { display: block; font-size: 12px; color: var(--secondary); overflow-wrap: anywhere; margin-top: 5px; user-select: text; }
 .codex-found { color: var(--green); }
 .codex-detection>button { flex-shrink: 0; }
-.group-note { font-size: 12px; color: var(--secondary); line-height: 1.9; margin: 0 14px 14px; }
+.group-note { overflow-wrap: anywhere; font-size: 12px; color: var(--secondary); line-height: 1.9; margin: 0 14px 14px; }
 .update-settings-row { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; padding: 14px 16px; }
 .update-settings-row>div { flex: 1 1 240px; min-width: 0; }
 .update-settings-row strong { font-size: 13px; }

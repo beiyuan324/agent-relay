@@ -94,6 +94,7 @@ export function ThreadSearch({ device, deviceName, initialTerm, close, select }:
       <div className="body-search-input"><input ref={input} type="search" aria-label="搜索对话正文" placeholder="输入消息中的文字" value={text} maxLength={512} onChange={event => setText(event.target.value)} /><button type="submit" className="primary" disabled={!text.trim()}>搜索</button></div>
       <label><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); submitSearch(); }} />在已归档会话中搜索</label>
     </form>
+    {query && text.trim() !== query && <p className="group-note" role="status">当前结果对应“{query}”</p>}
     {query && <div hidden={!!thread}><SearchResults key={JSON.stringify([archived, submitted.revision])}
       load={cursor => searchThreads(device, query, archived, cursor)}
       empty="没有找到匹配的会话。"
