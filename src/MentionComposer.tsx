@@ -235,6 +235,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
         }
         if (slashOpen) {
           const selected = slashOptions[selectedSlashIndex];
+          if (!selected && event.key === "Enter" && (compact || android) && !event.ctrlKey && !event.metaKey) return;
           if (event.key === "Tab" && (!selected || selected.command?.disabledReason)) return;
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDismissed(slash!.key); return; }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
@@ -244,7 +245,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
           }
           if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
             event.preventDefault(); event.stopPropagation();
-            if (slashOptions.length) chooseSlash(selectedSlashIndex); else if (event.key === "Enter" && !compact && !android) onSend();
+            if (slashOptions.length) chooseSlash(selectedSlashIndex); else if (event.key === "Enter") onSend();
             return;
           }
         }
