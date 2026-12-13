@@ -148,6 +148,7 @@ small { font-size: 12px; }
 .body-search-form label { display: flex; align-items: center; gap: 6px; color: var(--secondary); font-size: 13px; }
 .body-search-input { display: flex; gap: 8px; }
 .body-search-input input { flex: 1; min-width: 0; border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; background: var(--surface); color: inherit; }
+.body-search-heading>strong { min-width: 0; overflow-wrap: anywhere; }
 .body-search-heading { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
 .body-search-results { display: grid; gap: 8px; }
 .body-search-results > .secondary { justify-self: start; }

@@ -135,7 +135,7 @@ export default function App() {
   const sheetRequests = approvalSelection?.scope === approvalScope
     ? approvalForThread.filter(request => approvalSelection.id === undefined || String(request.id) === approvalSelection.id) : [];
   const dialogOpen = dialog !== null || commandDialog !== null || !!details || reference !== null || composerOptions;
-  const approvalSheet = !dialogOpen && workbench.ready && !workbench.opening && sheetRequests.length > 0;
+  const approvalSheet = mobile && !dialogOpen && workbench.ready && !workbench.opening && sheetRequests.length > 0;
   const inboxOpen = dialog === "inbox";
   const inboxDevices = new Map([["local", snapshot?.settings.identity.name || "这台电脑"],
     ...(snapshot?.devices.map(device => [device.id, device.peer?.name || device.id] as const) ?? [])]);
@@ -599,8 +599,14 @@ export default function App() {
     setPendingTarget(target);
   };
   useEffect(() => {
-    if (approvalSelection && !sheetRequests.length) setApprovalSelection(null);
-  }, [approvalSelection, sheetRequests.length]);
+    if (!approvalSelection) return;
+    if (!mobile && sheetRequests.length) {
+      const card = document.getElementById("approval-" + sheetRequests[0].id);
+      card?.focus();
+      card?.scrollIntoView({ block: "nearest" });
+    }
+    if (!mobile || !sheetRequests.length) setApprovalSelection(null);
+  }, [approvalSelection, sheetRequests.length, mobile]);
   const seekDelivery = async (target: DeliveryTarget) => {
     const revision = navigationRevision.current;
     const current = () => revision === navigationRevision.current;

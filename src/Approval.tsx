@@ -33,7 +33,7 @@ export function Approval({ request, deviceName, resolve }: { request: Json; devi
     try { if (fields) void submit({ action: "accept", content: mcpFormContent(fields, formAnswers), _meta: null }); }
     catch (error) { setError(message(error)); }
   };
-  return <section className="approval-card" aria-label="待处理审批" aria-busy={busy}>
+  return <section id={"approval-" + request.id} tabIndex={-1} className="approval-card" aria-label="待处理审批" aria-busy={busy}>
     <div className="approval-heading"><ShieldCheck size={18} /><div><strong>{approvalLabel(method)}</strong><p>将在 {deviceName} 上继续{elicitation && p.serverName ? ` · ${p.serverName}` : ""}</p></div></div>
     {p.reason && <p>{p.reason}</p>}
     {p.command && <pre>{Array.isArray(p.command) ? p.command.join(" ") : p.command}</pre>}

@@ -80,7 +80,11 @@ export function useFocusScope(
       document.removeEventListener("keydown", handleKey);
       document.removeEventListener("focusin", handleFocus);
       window.requestAnimationFrame(() => {
-        if (previous?.isConnected && !previous.closest("[inert]")) previous.focus();
+        if (previous?.isConnected && !previous.closest("[inert]")) {
+          if (previous.offsetParent === null && previous.closest(".device-sidebar")) {
+            document.querySelector<HTMLElement>(".mobile-device-picker")?.focus();
+          } else previous.focus();
+        }
       });
     };
   }, [active, ref, initialFocus]);
