@@ -6,14 +6,20 @@ import type { Json } from "./relay-types";
 
 export function MobileSettings() {
   const [status, setStatus] = useState<Json | null>(null);
+  const [readError, setReadError] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   useEffect(() => {
     let stopped = false;
     let dispose: (() => void) | undefined;
-    const refresh = () => { void mobileAction("status").then(status => { if (!stopped) setStatus(status); }).catch(error => { if (!stopped) setError(message(error)); }); };
+    const updateStatus = (status: Json) => {
+      if (stopped) return;
+      setStatus(status);
+      setReadError("");
+    };
+    const refresh = () => { void mobileAction("status").then(updateStatus).catch(error => { if (!stopped) setReadError(message(error)); }); };
     refresh();
-    void subscribeEvent<Json>("relay:permissions", status => { if (!stopped) setStatus(status); }).then(unlisten => { if (stopped) unlisten(); else dispose = unlisten; }).catch(error => { if (!stopped) setError(message(error)); });
+    void subscribeEvent<Json>("relay:permissions", updateStatus).then(unlisten => { if (stopped) unlisten(); else dispose = unlisten; }).catch(error => { if (!stopped) setError(message(error)); });
     window.addEventListener("focus", refresh);
     return () => { stopped = true; dispose?.(); window.removeEventListener("focus", refresh); };
   }, []);
@@ -32,6 +38,7 @@ export function MobileSettings() {
       <div className="mobile-setting-action"><Battery size={19} /><div><strong>电池与后台限制</strong><small>{status?.batteryExempt ? "已允许不受电池优化限制" : "持续使用时，将 Relay 的电池策略设为不限制"}</small></div><button className="secondary small" disabled={busy} onClick={() => void action("battery")}>打开设置</button></div>
       <div className="mobile-setting-action"><ShieldCheck size={19} /><div><strong>后台自启动</strong><small>{/xiaomi/i.test(status?.manufacturer || "") ? "澎湃 OS：允许后台自启动，并在电池设置中选择不限制" : "在系统应用设置中允许后台运行"}</small></div><button className="secondary small" disabled={busy} onClick={() => void action("autostart")}>打开设置</button></div>
     </div>
+    {readError && <p className="error-text" role="alert">{readError}</p>}
     {error && <p className="error-text" role="alert">{error}</p>}
   </>;
 }

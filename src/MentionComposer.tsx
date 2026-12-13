@@ -234,6 +234,8 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
           event.preventDefault(); event.stopPropagation(); onTogglePlan(); return;
         }
         if (slashOpen) {
+          const selected = slashOptions[selectedSlashIndex];
+          if (event.key === "Tab" && (!selected || selected.command?.disabledReason)) return;
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDismissed(slash!.key); return; }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
@@ -247,6 +249,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
           }
         }
         if (open) {
+          if (event.key === "Tab" && !options[activeIndex]) return;
           if (event.key === "Escape") { event.preventDefault(); event.stopPropagation(); setDismissed(trigger!.key); return; }
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
