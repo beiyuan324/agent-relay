@@ -4,7 +4,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { MentionComposer } from "../src/MentionComposer";
 import type { ComposerDraft } from "../src/mentions";
 
-vi.mock("../src/api", () => ({ call: vi.fn(async () => ({ data: [] })) }));
+vi.mock("../src/api", () => ({ android: false, call: vi.fn(async () => ({ data: [] })) }));
 afterEach(cleanup);
 function setup(compact: boolean) {
   const onSend = vi.fn();

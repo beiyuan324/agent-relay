@@ -150,7 +150,7 @@ it("retains offline queues and reports and retries only the failing device", asy
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "任务收件箱" })); });
   const inbox = within(screen.getByRole("dialog", { name: "任务收件箱" }));
   expect(inbox.getByText("离线电脑")).toBeTruthy();
-  expect(inbox.getByRole<HTMLButtonElement>("button", { name: /1 条消息发送失败.*队列已暂停/ }).disabled).toBe(true);
+  expect(inbox.getByRole<HTMLButtonElement>("button", { name: /1 条消息发送未确认.*队列已暂停/ }).disabled).toBe(true);
   expect(inbox.getByText(/远程读取失败/)).toBeTruthy();
   read.mockClear().mockResolvedValue({ requests: [] });
   await act(async () => { fireEvent.click(inbox.getByRole("button", { name: "重试此设备" })); });
