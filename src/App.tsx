@@ -545,8 +545,8 @@ export default function App() {
     }
   };
   useEffect(() => {
-    if (composer.current) { composer.current.style.height = "auto"; composer.current.style.height = `${Math.min(composer.current.scrollHeight, 180)}px`; }
-  }, [draft, workbench.selected]);
+    if (composer.current && (!mobile || mobilePage === "conversation")) { composer.current.style.height = "auto"; composer.current.style.height = `${Math.min(composer.current.scrollHeight, 180)}px`; }
+  }, [draft, workbench.selected, mobile, mobilePage]);
   const openCommands = () => {
     if (!canCompose) return;
     if (mobile) setMobilePage("conversation");
