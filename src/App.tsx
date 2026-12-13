@@ -832,6 +832,7 @@ export default function App() {
         <div className="conversation-column" inert={inspectorDrawer}>
           {workbench.selected && workbench.thread ? <>
             <div className="conversation-notices">
+              {available && (missingCodex || signedOut) && blockedState}
               {!available && <div className="session-banner" role="status"><AlertCircle size={16} /><div><strong>{connectionLabel}</strong>{device?.error && <p>{device.error}</p>}</div>
                 {canReconnect && <button className="secondary small" disabled={reconnectingId !== null || reconnecting} onClick={() => void reconnectDevice(device.id)}><RefreshCw size={13} />{reconnecting ? "正在连接…" : "重新连接"}</button>}
               </div>}
