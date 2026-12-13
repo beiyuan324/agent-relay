@@ -59,7 +59,7 @@ export function CommandDialog({ state, commands, modelOptions, effortOptions, mo
     try {
       if (kind === "goal" && !payload && budget && (!/^\d+$/.test(budget) || !Number.isSafeInteger(Number(budget)) || Number(budget) <= 0)) throw new Error("Token 预算必须为正整数");
       await apply(payload || (kind === "review" ? { target: target === "uncommittedChanges" ? { type: target } : target === "baseBranch" ? { type: target, branch: value.trim() } : target === "commit" ? { type: target, sha: value.trim(), title: null } : { type: "custom", instructions: value.trim() } }
-        : kind === "goal" ? { objective: value.trim(), status: "active", tokenBudget: budget ? Number(budget) : null }
+        : kind === "goal" ? { objective: value.trim(), status: data.goal?.status === "paused" ? "paused" : "active", tokenBudget: budget ? Number(budget) : null }
         : { value: value.trim() }));
       close();
     } catch (error) { setError(message(error)); }
@@ -68,12 +68,12 @@ export function CommandDialog({ state, commands, modelOptions, effortOptions, mo
   const readonly = ["status", "mcp", "help"].includes(kind);
   const empty = kind === "rename" || kind === "goal" || (kind === "review" && target !== "uncommittedChanges");
   const rates: Json[] = data.rateLimitsByLimitId ? Object.values(data.rateLimitsByLimitId) as Json[] : data.rateLimits ? [data.rateLimits] : [];
-  return <Modal initialFocus={kind === "goal" ? objectiveInput : nameInput} title={titles[kind]} subtitle={state.info?.deviceName} close={close} footer={loadFailed ? <button className="secondary full" onClick={() => {
+  return <Modal initialFocus={kind === "goal" ? objectiveInput : nameInput} title={titles[kind]} subtitle={state.info?.deviceName} close={close} footer={<>{error && <p className="error-text" role="alert"><AlertCircle size={14} /> {error}</p>}{loadFailed ? <button className="secondary full" onClick={() => {
     setLoading(true);
     setLoadFailed(false);
     setError("");
     setAttempt(previous => previous + 1);
-  }}>重新读取</button> : readonly ? <button className="secondary full" onClick={close}>关闭</button> : <div className="dialog-footer"><button className="secondary" disabled={busy} onClick={close}>取消</button><button className="primary" disabled={busy || loading || (!!empty && !value.trim())} onClick={() => void submit()}>{busy && <Loader2 size={14} className="spin" />}{kind === "review" ? "开始审查" : kind === "goal" ? data.goal ? "更新目标" : "开始目标" : "确定"}</button></div>}>
+  }}>重新读取</button> : readonly ? <button className="secondary full" onClick={close}>关闭</button> : <div className="dialog-footer"><button className="secondary" disabled={busy} onClick={close}>取消</button><button className="primary" disabled={busy || loading || (!!empty && !value.trim())} onClick={() => void submit()}>{busy && <Loader2 size={14} className="spin" />}{kind === "review" ? "开始审查" : kind === "goal" ? data.goal ? "更新目标" : "开始目标" : "确定"}</button></div>}</>}>
     {loading && <div className="command-loading" role="status"><Loader2 size={16} className="spin" />正在读取执行电脑的状态…</div>}
     {kind === "prompt" && <div className="form-group"><label htmlFor="prompt-arguments">{state.initial}</label><input id="prompt-arguments" ref={nameInput} value={value} disabled={busy} placeholder={state.prompt?.argumentHint || '填写参数，例如 NAME="内容" 或位置参数'} onChange={event => setValue(event.target.value)} /></div>}
     {kind === "model" && <div className="form-group"><label htmlFor="command-model">后续消息使用的模型</label><select id="command-model" value={value} disabled={busy} onChange={event => setValue(event.target.value)}>{modelOptions.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}</select></div>}
@@ -84,7 +84,7 @@ export function CommandDialog({ state, commands, modelOptions, effortOptions, mo
     {kind === "status" && <><div className="settings-group">{Object.entries(state.info || {}).filter(([key]) => key !== "deviceName").map(([key, value]) => <div className="info-row" key={key}><span>{key}</span><span className="info-value">{String(value ?? "未提供")}</span></div>)}</div>{rates.map((rate, index) => <div className="settings-group" key={index}><strong>{rate.limitName || rate.limitId || "账户额度"}</strong>{["primary", "secondary"].map(window => rate[window] && <div className="info-row" key={window}><span>{window === "primary" ? "主要额度窗口" : "次要额度窗口"}</span><span className="info-value">已用 {rate[window].usedPercent ?? "未知"}%{rate[window].resetsAt ? " · " + new Date(rate[window].resetsAt * 1000).toLocaleString() + " 重置" : ""}</span></div>)}{rate.credits && <div className="info-row"><span>额度余额</span><span className="info-value">{rate.credits.unlimited ? "不限额" : rate.credits.balance ?? "未提供"}</span></div>}</div>)}</>}
     {kind === "mcp" && !loading && <div className="command-catalog">{(data.data || []).map((server: Json) => <div className="command-catalog-row" key={server.name}><strong>{server.name}</strong><small>{typeof server.runtimeStatus === "string" ? server.runtimeStatus : server.runtimeStatus?.status || server.runtimeStatus?.type || "未提供连接状态"} · {server.authStatus || "未提供认证状态"}</small><small>{Object.keys(server.tools || {}).length} 个工具 · {(server.resources || []).length} 个资源</small>{server.toolsError && <p className="error-text">{server.toolsError}</p>}</div>)}{!data.data?.length && !error && <p className="muted">执行电脑没有返回已配置的 MCP 服务。</p>}</div>}
     {kind === "help" && <div className="command-catalog">{commands.map(command => <div className="command-catalog-row" key={command.id}><strong>/{command.id} <span className="muted">{command.label}</span></strong><small>{command.description}</small>{command.disabledReason && <small className="muted">{command.disabledReason}</small>}</div>)}<p className="muted micro">↑↓ 选择，Enter / Tab 执行，Esc 关闭；Shift + Tab 切换计划模式。技能也会出现在 / 列表中。命令仅在当前执行环境支持时可用。</p></div>}
-    {error && <p className="error-text" role="alert"><AlertCircle size={14} /> {error}</p>}
+
   </Modal>;
 }
 export function goalLabel(status: string) {
