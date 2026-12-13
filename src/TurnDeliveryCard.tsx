@@ -59,6 +59,7 @@ export function TurnDeliveryCard({ turn, subtitle, offline, busy, loadItems, loa
   const [loading, setLoading] = useState(false);
   const [loadError, setLoadError] = useState("");
   const [copyState, setCopyState] = useState("");
+  const markdown = deliveryMarkdown(evidence);
   const [copyError, setCopyError] = useState("");
   const loadMore = async () => {
     setLoading(true);
@@ -71,11 +72,11 @@ export function TurnDeliveryCard({ turn, subtitle, offline, busy, loadItems, loa
   const copy = async () => {
     setCopyState("");
     setCopyError("");
-    try { await copyText(deliveryMarkdown(evidence)); setCopyState("已复制"); }
+    try { await copyText(markdown); setCopyState(markdown); }
     catch (error) { setCopyError(message(error)); }
   };
   return <Modal title="回合交付卡" subtitle={subtitle} close={close} wide
-    footer={<><span role="status">{copyState}</span><button className="secondary" onClick={() => void copy()}><Copy size={15} />复制为 Markdown</button></>}>
+    footer={<><span role="status">{copyState && copyState === markdown && "已复制"}</span><button className="secondary" disabled={loading} onClick={() => void copy()}><Copy size={15} />复制为 Markdown</button></>}>
     <div className="delivery-meta"><strong>{status}</strong><span>{duration}</span></div>
     {partial && <div className="delivery-incomplete">
       <span role="status">{offline ? "条目未加载完整，连接恢复后可继续读取。" : "条目未加载完整"}</span>
