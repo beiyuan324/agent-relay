@@ -137,8 +137,8 @@
   .modal-body { flex-shrink: 0; overflow: visible; }
 }
 @media (max-width:449px) {
-  .composer.is-running .composer-option-trigger { grid-column: 2/-1; }
-  .composer.is-running .composer-actions { grid-column: 1/-1; justify-self: end; }
+  .composer .composer-option-trigger { grid-column: 2/-1; }
+  .composer .composer-actions { grid-column: 1/-1; justify-self: end; }
 }
 @media (min-width:700px) and (max-width:1023px) and (min-height:500px) {
   .is-android .app-shell { grid-template-columns: 64px 260px minmax(0,1fr); }
