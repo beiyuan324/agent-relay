@@ -874,7 +874,10 @@ export default function App() {
       select={selectInboxTask} close={() => setDialog(null)} />}
     {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
     {pairDialog && <PairDialog key={pairDialog.id} initialUri={pairDialog.initialUri} snapshot={snapshot} close={() => setDialog(current => current === pairDialog ? null : current)} changed={refresh} />}
-    {dialog === "settings" && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}
+    {dialog === "settings" && native && !snapshot && <Modal title="设置" close={() => setDialog(null)}>
+      {startupError ? <><p role="alert" className="error-text">{startupError}</p><button className="primary" onClick={retryStartup}>重试读取</button></> : <p role="status">正在读取设置…</p>}
+    </Modal>}
+    {dialog === "settings" && (!native || snapshot) && <SettingsDialog snapshot={snapshot} updates={updates} close={() => setDialog(null)} changed={async () => { await refresh(); workbench.refresh(); }} />}
     {dialog === "diagnostics" && <DiagnosticsDialog snapshot={snapshot} codexVersion={workbench.environment?.codexVersion} close={() => setDialog(null)} />}
     {dialog === "search-body" && <ThreadSearch key={deviceId} device={deviceId} deviceName={deviceName} initialTerm={workbench.search} close={() => setDialog(null)} select={(thread, archived, hit) => {
       clearTaskNavigation();
