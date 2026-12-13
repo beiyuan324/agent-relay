@@ -196,6 +196,8 @@ input::placeholder,textarea::placeholder { color: var(--tertiary); }
 .inbox-nav svg:last-child { margin-left: auto; }
 .inbox-nav small { color: var(--warning); }
 .inbox-group + .inbox-group { margin-top: 20px; }
+.inbox-group h3,.inbox-error>span { overflow-wrap: anywhere; }
+.inbox-group h3 small { flex-shrink: 0; }
 .inbox-group h3 { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; font-size: 14px; }
 .inbox-group small { color: var(--secondary); font-weight: normal; }
 .inbox-error { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; color: var(--warning); }
