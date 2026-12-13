@@ -61,7 +61,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
       const rect = element.getBoundingClientRect();
       const topInset = document.querySelector(".window-titlebar")?.getBoundingClientRect().bottom || 0;
       const above = rect.top - topInset - 24;
-      const overlay = above < 200;
+      const overlay = above < (slashOpen ? 120 : 200);
       setMenuStyle({
         left: rect.left, width: rect.width, bottom: overlay ? 12 : window.innerHeight - rect.top + 12,
         maxHeight: Math.min(420, overlay ? window.innerHeight - topInset - 24 : above),
@@ -78,7 +78,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
       window.removeEventListener("resize", update);
       window.removeEventListener("scroll", update, true);
     };
-  }, [popupOpen]);
+  }, [popupOpen, slashOpen]);
 
   useEffect(() => {
     if (!popupOpen) return;
@@ -181,7 +181,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
   };
   return <div className="mention-composer" ref={anchor}>
     {slashOpen && createPortal(<div className="mention-menu slash-menu" style={menuStyle}>
-      <div className="mention-menu-heading"><strong>命令与技能</strong></div>
+      <div className="mention-menu-heading"><strong>命令与技能</strong><button type="button" className="icon-button" aria-label="关闭命令菜单" onMouseDown={event => event.preventDefault()} onClick={() => setDismissed(slash!.key)}><X size={16} /></button></div>
       <div className="mention-options" id={menuId} role="listbox" aria-label="选择命令或技能" ref={list}>
         {slashOptions.map((option, index) => <button type="button" role="option" aria-selected={index === selectedSlashIndex} aria-disabled={!!option.command?.disabledReason} data-active={index === selectedSlashIndex} id={menuId + "-" + index} className={"mention-option " + (index === selectedSlashIndex ? "active" : "")} key={option.key} title={option.command?.disabledReason || option.command?.description || option.target?.detail} onMouseDown={event => event.preventDefault()} onMouseMove={() => setSlashIndex(index)} onClick={() => chooseSlash(index)}>
           <span className="mention-option-copy"><strong>{option.command ? "/" + option.command.id : "/" + option.target!.name}<span className="slash-command-label">{option.command?.label}</span></strong>{(option.command?.disabledReason || option.target?.detail) && <small>{option.command?.disabledReason || option.target?.detail}</small>}</span>

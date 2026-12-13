@@ -288,14 +288,17 @@ export default function App() {
   useEffect(() => {
     if (!android || !deviceId) return;
     localStorage.setItem("relay.mobile.device", deviceId);
-    if (workbench.selected && workbench.thread?.id === workbench.selected) localStorage.setItem("relay.mobile.thread." + deviceId, workbench.selected);
-  }, [deviceId, workbench.selected, workbench.thread?.id]);
+    if (workbench.selected && workbench.thread?.id === workbench.selected) {
+      localStorage.setItem("relay.mobile.thread." + deviceId, workbench.selected);
+      localStorage.setItem("relay.mobile.archived." + deviceId, workbench.thread.relayArchived ? workbench.selected : "");
+    }
+  }, [deviceId, workbench.selected, workbench.thread?.id, workbench.thread?.relayArchived]);
   const restoredSelections = useRef(new Set<string>());
   useEffect(() => {
     if (!android || !available || workbench.selected || restoredSelections.current.has(deviceId)) return;
     restoredSelections.current.add(deviceId);
     const previous = localStorage.getItem("relay.mobile.thread." + deviceId);
-    if (previous && !pendingTarget) void workbench.open(previous);
+    if (previous && !pendingTarget) void workbench.open(previous, localStorage.getItem("relay.mobile.archived." + deviceId) === previous ? true : undefined);
   }, [deviceId, available, workbench.selected, pendingTarget]);
   useEffect(() => { if (android) localStorage.setItem("relay.mobile.page", mobilePage); }, [mobilePage]);
   const backAction = useRef<() => boolean>(() => false);
