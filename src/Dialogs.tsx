@@ -143,11 +143,11 @@ export function NewThreadDialog({ projects, initialCwd, initialProjectId, device
   const [cwd, setCwd] = useState(initialCwd ?? initialProject?.rootPaths[0] ?? "");
   const [busy, setBusy] = useState(false), [error, setError] = useState("");
   const project = projects.find(project => project.id === projectId);
-  return <Modal title="新建会话" subtitle={deviceName} close={close} initialFocus={projectInput} footer={<div className="dialog-footer"><button className="primary" disabled={busy || !cwd.trim() || (!!projectId && (!project || !project.native))} onClick={() => { setBusy(true); setError(""); void create(cwd.trim(), project).then(() => { if (projectInput.current) close(); }).catch(error => setError(message(error))).finally(() => setBusy(false)); }}>{busy ? "正在创建…" : "新建会话"}</button></div>}>
+  return <Modal title="新建会话" subtitle={deviceName} close={close} initialFocus={projectInput} footer={<>{error && <p className="error-text" role="alert">{error}</p>}<div className="dialog-footer"><button className="primary" disabled={busy || !cwd.trim() || (!!projectId && (!project || !project.native))} onClick={() => { setBusy(true); setError(""); void create(cwd.trim(), project).then(() => { if (projectInput.current) close(); }).catch(error => setError(message(error))).finally(() => setBusy(false)); }}>{busy ? "正在创建…" : "新建会话"}</button></div></>}>
     <div className="form-group"><label htmlFor="new-project-identity">项目</label><select id="new-project-identity" value={projectId} disabled={busy} onChange={event => { const selected = projects.find(project => project.id === event.target.value); setProjectId(event.target.value); if (selected) setCwd(selected.rootPaths[0] || ""); }}><option value="">未分组会话</option>{projectId && !project && <option value={projectId} disabled>项目已移除，请重新选择</option>}{projects.map(project => <option value={project.id} key={project.id} title={project.rootPaths.join("\n")}>{project.name}</option>)}</select></div>
     <div className="form-group"><label htmlFor="new-project">工作目录</label><input id="new-project" ref={projectInput} title={cwd} list="known-projects" placeholder="项目的绝对路径" value={cwd} disabled={busy} onChange={event => setCwd(event.target.value)} /><datalist id="known-projects">{[...new Set(projects.flatMap(project => project.rootPaths))].map(path => <option value={path} key={path} />)}</datalist></div>
     {project && !project.native && <p className="error-text" role="status">此版本 Codex 不支持保存原生项目归属。请升级 Codex 后在项目中新建，或选择“未分组会话”。</p>}
-    {error && <p className="error-text" role="alert">{error}</p>}
+
   </Modal>;
 }
 export function DiagnosticsDialog({ snapshot, codexVersion, close }: { snapshot: Snapshot | null; codexVersion?: string | null; close: () => void }) {
