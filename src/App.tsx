@@ -134,17 +134,18 @@ export default function App() {
   const approvalScope = deviceKey(deviceId, workbench.selected ?? "");
   const sheetRequests = approvalSelection?.scope === approvalScope
     ? approvalForThread.filter(request => approvalSelection.id === undefined || String(request.id) === approvalSelection.id) : [];
-  const approvalSheet = workbench.ready && !workbench.opening && sheetRequests.length > 0;
+  const dialogOpen = dialog !== null || commandDialog !== null || !!details || reference !== null || composerOptions;
+  const approvalSheet = !dialogOpen && workbench.ready && !workbench.opening && sheetRequests.length > 0;
   const inboxOpen = dialog === "inbox";
   const inboxDevices = new Map([["local", snapshot?.settings.identity.name || "这台电脑"],
     ...(snapshot?.devices.map(device => [device.id, device.peer?.name || device.id] as const) ?? [])]);
   const reachableKey = JSON.stringify([...availableDevices].sort());
   const refreshInbox = workbench.approvals.refreshAll;
   useEffect(() => { if (inboxOpen) refreshInbox(); }, [inboxOpen, reachableKey, refreshInbox]);
-  const deliveryTurn = delivery?.scope === approvalScope ? (workbench.thread?.turns as Json[] | undefined)
+  const deliveryTurn = !dialogOpen && !approvalSheet && delivery?.scope === approvalScope ? (workbench.thread?.turns as Json[] | undefined)
     ?.find(turn => turn.id === delivery.turnId && finishedTurn(turn)) : undefined;
   const currentDeliverySearch = deliverySearch?.scope === approvalScope ? deliverySearch : null;
-  const modalOpen = dialog !== null || commandDialog !== null || !!details || reference !== null || approvalSheet || composerOptions || !!deliveryTurn;
+  const modalOpen = dialogOpen || approvalSheet || !!deliveryTurn;
   useFocusScope(devicePanel, sidebarOverlay && !modalOpen, () => setSidebarOverlay(false));
   useFocusScope(inspectorPanel, inspectorDrawer && !modalOpen && !sidebarOverlay, () => setInspector(false));
   useEffect(() => { if (!narrow) setSidebarOverlay(false); }, [narrow]);
@@ -740,7 +741,7 @@ export default function App() {
       <div className="paired-devices">
         {snapshot?.devices.map(device => <div className="device-row" key={device.id}><button className={`device-item ${deviceId === device.id ? "selected" : ""}`} title={`${device.peer?.name || "等待设备加入"} · ${deviceStateLabel(device.state)}`} aria-label={`${device.peer?.name || "等待设备加入"} · ${deviceStateLabel(device.state)}`} aria-pressed={deviceId === device.id} onClick={() => { clearTaskNavigation(); setDeviceId(device.id); setMobilePage("list"); setSidebarOverlay(false); setError(""); if (device.state === "pending" && !device.approved) setDetailId(device.id); }}><span className="device-icon"><Monitor size={19} /><span className={`status-dot device-status ${device.state}`} aria-hidden="true" /></span><span className="device-copy"><strong>{device.peer?.name || "等待设备加入"}</strong>{(device.state !== "connected" || !device.peerSharing) && <small>{device.state === "connected" ? "共享已暂停" : deviceStateLabel(device.state)}</small>}</span></button><button className="device-more icon-button" title="设备详情" aria-label={`${device.peer?.name || "设备"}详情`} onClick={() => setDetailId(device.id)}><MoreHorizontal size={16} /></button></div>)}
       </div>
-      <div className="sidebar-bottom">{!android && snapshot?.capabilities.hostSharing !== false && <button className={`sidebar-footer-button sharing-toggle ${snapshot?.settings.sharing ? "is-sharing" : ""}`} role="switch" aria-checked={!!snapshot?.settings.sharing} aria-label="共享这台电脑" title={snapshot?.settings.sharing ? "本机共享已开启，点击暂停" : "本机共享已暂停，点击开启"} disabled={!native || !snapshot || sharingBusy} onClick={() => void toggleSharing()}><ShieldCheck size={18} /><span className="sidebar-footer-label">共享这台电脑</span><span className={`switch ${snapshot?.settings.sharing ? "on" : ""}`} aria-hidden="true"><span /></span></button>}<button className="sidebar-footer-button" title={`设置 (${modifier}+,)`} aria-label="设置" onClick={() => setDialog("settings")}><Settings2 size={18} /><span className="sidebar-footer-label">设置</span></button><button className={`sidebar-footer-button ${snapshot?.diagnostics.length ? "has-diagnostics" : ""}`} title={snapshot?.diagnostics.length ? `连接诊断：${snapshot.diagnostics.length} 条记录` : "连接诊断"} aria-label="连接诊断" onClick={() => setDialog("diagnostics")}><Activity size={18} /><span className="sidebar-footer-label">连接诊断</span><span className={`footer-meta ${snapshot?.diagnostics.length ? "diagnostic-count" : ""}`}>{snapshot?.diagnostics.length || ""}</span></button></div>
+      <div className="sidebar-bottom">{mobile && <button className="sidebar-footer-button" onClick={() => setDialog("help")}><CircleHelp size={18} />使用帮助</button>}{!android && snapshot?.capabilities.hostSharing !== false && <button className={`sidebar-footer-button sharing-toggle ${snapshot?.settings.sharing ? "is-sharing" : ""}`} role="switch" aria-checked={!!snapshot?.settings.sharing} aria-label="共享这台电脑" title={snapshot?.settings.sharing ? "本机共享已开启，点击暂停" : "本机共享已暂停，点击开启"} disabled={!native || !snapshot || sharingBusy} onClick={() => void toggleSharing()}><ShieldCheck size={18} /><span className="sidebar-footer-label">共享这台电脑</span><span className={`switch ${snapshot?.settings.sharing ? "on" : ""}`} aria-hidden="true"><span /></span></button>}<button className="sidebar-footer-button" title={`设置 (${modifier}+,)`} aria-label="设置" onClick={() => setDialog("settings")}><Settings2 size={18} /><span className="sidebar-footer-label">设置</span></button><button className={`sidebar-footer-button ${snapshot?.diagnostics.length ? "has-diagnostics" : ""}`} title={snapshot?.diagnostics.length ? `连接诊断：${snapshot.diagnostics.length} 条记录` : "连接诊断"} aria-label="连接诊断" onClick={() => setDialog("diagnostics")}><Activity size={18} /><span className="sidebar-footer-label">连接诊断</span><span className={`footer-meta ${snapshot?.diagnostics.length ? "diagnostic-count" : ""}`}>{snapshot?.diagnostics.length || ""}</span></button></div>
     </aside>
     </div>
     {sidebarOverlay && <div className="sidebar-backdrop" aria-hidden="true" onMouseDown={() => setSidebarOverlay(false)} />}
