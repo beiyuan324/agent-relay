@@ -872,7 +872,7 @@ export default function App() {
     {inboxOpen && <TaskInbox devices={inboxDevices} reachable={availableDevices} approvals={workbench.approvals.devices} queues={workbench.queues}
       catalogs={workbench.projectCatalogs} findThread={workbench.inboxThread} refresh={workbench.approvals.refresh} refreshAll={refreshInbox}
       select={selectInboxTask} close={() => setDialog(null)} />}
-    {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(null)} apply={applyCommand} />}
+    {commandDialog && <CommandDialog key={JSON.stringify([commandDialog.device, commandDialog.threadId, commandDialog.kind])} state={commandDialog} commands={commands} modelOptions={modelOptions} effortOptions={effortOptions} model={model} effort={effort} close={() => setCommandDialog(current => current === commandDialog ? null : current)} apply={applyCommand} />}
     {pairDialog && <PairDialog key={pairDialog.id} initialUri={pairDialog.initialUri} snapshot={snapshot} close={() => setDialog(current => current === pairDialog ? null : current)} changed={refresh} />}
     {dialog === "settings" && native && !snapshot && <Modal title="设置" close={() => setDialog(null)}>
       {startupError ? <><p role="alert" className="error-text">{startupError}</p><button className="primary" onClick={retryStartup}>重试读取</button></> : <p role="status">正在读取设置…</p>}
@@ -884,6 +884,7 @@ export default function App() {
       setDialog(null);
       setError("");
       setMobilePage("conversation");
+      if (mobile) requestAnimationFrame(() => workspace.current?.querySelector<HTMLButtonElement>(".mobile-back")?.focus());
       void workbench.open(thread.id, archived, { hit, summary: thread });
     }} />}
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
