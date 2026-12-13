@@ -25,7 +25,7 @@ export function MobileSettings() {
   }, []);
   const action = async (name: string, value: Json = {}) => {
     setBusy(true); setError("");
-    try { await mobileAction(name, value); setStatus(await mobileAction("status")); }
+    try { await mobileAction(name, value); setStatus(await mobileAction("status")); setReadError(""); }
     catch (error) { setError(message(error)); }
     finally { setBusy(false); }
   };

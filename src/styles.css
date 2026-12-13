@@ -390,7 +390,8 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .queued-message { display: flex; align-items: flex-start; gap: 8px; padding: 7px 4px; border-top: 1px solid var(--line); }
 .queued-message-order { display: grid; place-items: center; width: 18px; height: 22px; flex-shrink: 0; font-size: 11px; color: var(--tertiary); }
 .queued-message-copy { flex: 1; min-width: 0; }
-.queued-message-copy>p:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 22px; }
+.queued-message-text[aria-expanded="true"] { white-space: pre-wrap; overflow-wrap: anywhere; }
+.queued-message-text { display: block; text-align: left; padding: 0; width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; line-height: 22px; }
 .queued-message-copy small { display: block; color: var(--tertiary); font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; }
 .queued-message-copy .queued-message-error { color: var(--error); white-space: pre-wrap; overflow-wrap: anywhere; font-size: var(--font-caption); line-height: 1.6; margin-top: 3px; }
 .queued-message.failed .queued-message-order { color: var(--error); }
