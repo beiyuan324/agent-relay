@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { AtSign, Blocks, File, Folder, Loader2, RefreshCw, Sparkles, X } from "lucide-react";
-import { call } from "./api";
+import { android, call } from "./api";
 import type { Json } from "./relay-types";
 import { folderName, message } from "./presentation";
 import { editDraft, fileTarget, insertMention, matchesMention, mentionTrigger, removeMention, validMentions, type ComposerDraft, type MentionKind, type MentionTarget } from "./mentions";
@@ -37,6 +37,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
   const [fileError, setFileError] = useState("");
   const [cancellationToken] = useState(() => crypto.randomUUID());
   const catalogCache = useRef<{ key: string; value: Catalog } | null>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const anchor = useRef<HTMLDivElement>(null);
   const [menuStyle, setMenuStyle] = useState<CSSProperties>({ visibility: "hidden" });
@@ -191,8 +192,18 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
       {!!catalog.errors.length && <div className="mention-search-hint" role="status">{catalog.errors.join("；")}</div>}
       {commandError && <div className="mention-search-hint" role="status">自定义命令：{commandError}</div>}
     </div>, document.body)}
-    {open && createPortal(<div className="mention-menu" style={menuStyle}>
-      <div className="mention-menu-heading">{skillsOnly ? <Sparkles size={15} /> : <AtSign size={15} />}<strong>{skillsOnly ? "使用技能" : "引用"}</strong><button type="button" className="icon-button" title={skillsOnly ? "刷新技能列表" : "刷新引用列表"} aria-label={skillsOnly ? "刷新技能列表" : "刷新引用列表"} onMouseDown={event => event.preventDefault()} onClick={() => setRevision(previous => previous + 1)}><RefreshCw size={13} /></button></div>
+    {open && createPortal(<div className="mention-menu" ref={menu} style={menuStyle}
+      onBlur={event => {
+        if (event.relatedTarget !== inputRef.current && !event.currentTarget.contains(event.relatedTarget)) setDismissed(trigger!.key);
+      }}
+      onKeyDown={event => {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          inputRef.current?.focus();
+          setDismissed(trigger!.key);
+        }
+      }}>
+      <div className="mention-menu-heading">{skillsOnly ? <Sparkles size={15} /> : <AtSign size={15} />}<strong>{skillsOnly ? "使用技能" : "引用"}</strong><small>Alt + ↓</small><button type="button" className="icon-button" title={skillsOnly ? "刷新技能列表" : "刷新引用列表"} aria-label={skillsOnly ? "刷新技能列表" : "刷新引用列表"} onMouseDown={event => event.preventDefault()} onClick={() => setRevision(previous => previous + 1)}><RefreshCw size={13} /></button></div>
       {!skillsOnly && <div className="mention-tabs" role="group" aria-label="引用类型">{tabs.map(item => <button type="button" key={item.id} aria-pressed={tab === item.id} className={tab === item.id ? "selected" : ""} onMouseDown={event => event.preventDefault()} onClick={() => setTab(item.id)}>{item.label}</button>)}</div>}
       <div className="mention-options" id={menuId} role="listbox" aria-label={skillsOnly ? "选择技能" : "选择引用"} aria-busy={loading} ref={list}>
         {options.map((target, index) => <button type="button" role="option" aria-selected={index === activeIndex} data-active={index === activeIndex} id={menuId + "-" + index} className={"mention-option " + (index === activeIndex ? "active" : "")} key={target.kind + ":" + target.path} aria-label={`${labels[target.kind]}：${target.label}，${target.detail}`} title={target.detail} onMouseDown={event => event.preventDefault()} onMouseMove={() => setActiveIndex(index)} onClick={() => choose(target)}>
@@ -209,11 +220,16 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
       onChange={event => { onChange(editDraft(draft, event.target.value)); setCaret({ start: event.target.selectionStart, end: event.target.selectionEnd }); }}
       onSelect={event => setCaret({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd })}
       onFocus={() => setDismissed("")}
-      onBlur={() => { if (slash) setDismissed(slash.key); else if (trigger) setDismissed(trigger.key); }}
+      onBlur={event => { if (menu.current?.contains(event.relatedTarget)) return; if (slash) setDismissed(slash.key); else if (trigger) setDismissed(trigger.key); }}
       onCompositionStart={() => setComposing(true)}
       onCompositionEnd={event => { setComposing(false); setCaret({ start: event.currentTarget.selectionStart, end: event.currentTarget.selectionEnd }); }}
       onKeyDown={event => {
         if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || composing) return;
+        if (open && event.altKey && event.key === "ArrowDown") {
+          event.preventDefault();
+          menu.current?.querySelector("button")?.focus();
+          return;
+        }
         if (event.key === "Tab" && event.shiftKey && enabled && onTogglePlan) {
           event.preventDefault(); event.stopPropagation(); onTogglePlan(); return;
         }
@@ -226,7 +242,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
           }
           if ((event.key === "Enter" || event.key === "Tab") && !event.shiftKey) {
             event.preventDefault(); event.stopPropagation();
-            if (slashOptions.length) chooseSlash(selectedSlashIndex); else if (event.key === "Enter" && !compact) onSend();
+            if (slashOptions.length) chooseSlash(selectedSlashIndex); else if (event.key === "Enter" && !compact && !android) onSend();
             return;
           }
         }
@@ -243,7 +259,7 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
             return;
           }
         }
-        if (event.key === "Enter" && !event.shiftKey && (!compact || event.ctrlKey || event.metaKey)) { event.preventDefault(); onSend(); }
+        if (event.key === "Enter" && !event.shiftKey && ((!compact && !android) || event.ctrlKey || event.metaKey)) { event.preventDefault(); onSend(); }
       }} />
     {!!validMentions(draft).length && <div className="mention-chips" aria-label="已选引用">{validMentions(draft).map(mention => <span className="mention-chip" key={mention.start + ":" + mention.path} title={mention.path}><TargetIcon kind={mention.kind} /><span>{mention.kind === "skill" ? "$" + mention.name : mention.label}</span><button type="button" aria-label={"移除引用 " + mention.label} onMouseDown={event => event.preventDefault()} onClick={() => { onChange(removeMention(draft, mention)); focusAt(mention.start); }}><X size={12} /></button></span>)}</div>}
     <div className="mention-shortcuts">
