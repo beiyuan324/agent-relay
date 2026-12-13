@@ -79,7 +79,7 @@
   .send-button { width: 44px; height: 44px; min-height: 44px; border-radius: 50%; }
   .stop-button { min-height: 44px; padding: 0 10px; }
   .context-usage { min-width: 32px; height: 44px; }
-  .context-usage-tooltip { left: auto; right: 0; transform: none; max-width: min(280px,80vw); }
+  .context-usage-tooltip { position: fixed; left: 50%; right: auto; top: 8px; bottom: auto; transform: translateX(-50%); max-width: min(280px,80vw); }
   .message-queue { max-height: 116px; min-height: 44px; }
   .message-queue-heading { padding: 6px 10px; }
   .queued-message { padding: 4px 8px; }
@@ -121,7 +121,7 @@
   .primary,.secondary { min-height: 44px; }
   .update-banner { font-size: 13px; padding: 8px 12px; }
 }
-@media (max-width:380px) {
+@media (max-width:449px) {
   .composer.is-running .composer-option-trigger { grid-column: 2/-1; }
   .composer.is-running .composer-actions { grid-column: 1/-1; justify-self: end; }
 }

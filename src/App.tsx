@@ -83,7 +83,7 @@ export default function App() {
   const beginNewThread = useCallback(() => setDialog("new"), []);
   const [detailId, setDetailId] = useState<string | null>(null);
   const [reference, setReference] = useState<MessageReference | null>(null);
-  const [referenceCopied, setReferenceCopied] = useState(false);
+  const [referenceCopy, setReferenceCopy] = useState<{ target: MessageReference; error?: string } | null>(null);
   const promptedPairs = useRef(new Set<string>());
   const [error, setError] = useState<RelayDisplayError>("");
   const { snapshot, booting, startupError, retryStartup, refresh: refreshSnapshot } = useNativeSnapshot(event => workbench.event(event), setError, event => workbench.event(event));
@@ -100,6 +100,9 @@ export default function App() {
   const inspectorPanel = useRef<HTMLDivElement>(null);
   const workspaceWidth = useElementWidth(workspace);
   const inspectorDrawer = inspector && workspaceWidth < 960;
+  useLayoutEffect(() => {
+    if (mobile && mobilePage === "list") setInspector(false);
+  }, [mobile, mobilePage]);
   const details = snapshot?.devices.find(device => device.id === detailId);
 
   const modifier = /mac|iphone|ipad/i.test(snapshot?.settings.identity.platform || navigator.platform) ? "⌘" : "Ctrl";
@@ -161,7 +164,7 @@ export default function App() {
         return;
       }
     }
-    setReferenceCopied(false);
+    setReferenceCopy(null);
     setReference(reference);
   }, [available, workbench.open, workbench.selected]);
   const refresh = useCallback(async (select?: string) => {
@@ -530,6 +533,7 @@ export default function App() {
   }, [draft, workbench.selected]);
   const openCommands = () => {
     if (!canCompose) return;
+    if (mobile) setMobilePage("conversation");
     const body = draft.startsWith("/") ? draft.replace(/^\/[^\s]*\s*/, "") : draft;
     setDrafts(previous => ({ ...previous, [key]: editDraft(draftState, "/" + (body ? " " + body : "")) }));
     window.requestAnimationFrame(() => { composer.current?.focus(); composer.current?.setSelectionRange(1, 1); });
@@ -541,13 +545,17 @@ export default function App() {
       if (event.defaultPrevented || event.isComposing || shortcuts.current.modalOpen || shortcuts.current.sidebarOverlay || shortcuts.current.inspectorDrawer) return;
       if (event.key === "/" && !event.ctrlKey && !event.metaKey && !event.altKey && shortcuts.current.canCompose && !(event.target instanceof Element && event.target.closest("input, textarea, select, [contenteditable]:not([contenteditable=false])"))) { event.preventDefault(); shortcuts.current.openCommands(); return; }
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey) {
-        if (event.key.toLowerCase() === "k") { event.preventDefault(); searchInput.current?.focus(); }
+        if (event.key.toLowerCase() === "k") {
+          event.preventDefault();
+          if (mobile) setMobilePage("list");
+          requestAnimationFrame(() => searchInput.current?.focus());
+        }
         if (event.key.toLowerCase() === "n") { event.preventDefault(); if (shortcuts.current.canCreate) beginNewThread(); }
         if (event.key === ",") { event.preventDefault(); setDialog("settings"); }
       }
     };
     window.addEventListener("keydown", handle); return () => window.removeEventListener("keydown", handle);
-  }, [beginNewThread]);
+  }, [beginNewThread, mobile]);
 
   const action = async (name: string, args: Json = {}) => {
     try { await command(name, args); await refresh(); }
@@ -854,7 +862,10 @@ export default function App() {
     }} />}
     {dialog === "new" && <NewThreadDialog key={deviceId} projects={projects} deviceName={deviceName} close={() => setDialog(null)} create={createThread} />}
     {dialog === "help" && <Modal title="使用帮助" close={() => setDialog(null)}><div className="help-steps"><p><strong>1. 准备 Codex</strong><br />两台电脑安装 Relay 和 Codex，并分别完成本机登录。</p><p><strong>2. 创建并加入邀请</strong><br />选择“添加设备”。同一网络使用局域网地址，异地连接使用已部署的 Workers 中继。</p><p><strong>3. 双方确认并启用共享</strong><br />核对设备身份，分别确认配对，并打开需要被访问的电脑的共享开关。</p><p><strong>4. 选择执行电脑</strong><br />设备栏切换电脑，选择或新建会话。每次发送前可在工具栏确认执行位置。</p><p className="muted micro">网络恢复后重新读取会话。Relay 不会自动重发任务或审批，也不接管其他 Codex 进程中的活跃任务。{modifier}+K 搜索，{modifier}+N 新建，{modifier}+, 设置。</p></div></Modal>}
-    {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => { void copyText(reference.href).then(() => setReferenceCopied(true)).catch(error => setError(message(error))); }}>{referenceCopied ? "已复制引用地址" : "复制引用地址"}</button>}><div className="settings-group"><div className="info-row"><span>类型</span><strong className="info-value">{referenceKind(reference.href) === "thread" ? "会话" : referenceLabels[referenceKind(reference.href) || ""] || "资源"}</strong></div><div className="info-row"><span>地址</span><span className="info-value mono">{reference.href}</span></div></div></Modal>}
+    {reference && <Modal title={reference.label} subtitle={referenceKind(reference.href) === "thread" ? "此引用来自另一台 Codex 主机，当前设备无法直接打开。" : undefined} close={() => setReference(null)} footer={<button className="secondary full" onClick={() => {
+      setReferenceCopy(null);
+      void copyText(reference.href).then(() => setReferenceCopy({ target: reference })).catch(error => setReferenceCopy({ target: reference, error: message(error) }));
+    }}>{referenceCopy?.target === reference && !referenceCopy.error ? "已复制引用地址" : "复制引用地址"}</button>}>{referenceCopy?.target === reference && referenceCopy.error && <p className="error-text" role="alert">{referenceCopy.error}</p>}<div className="settings-group"><div className="info-row"><span>类型</span><strong className="info-value">{referenceKind(reference.href) === "thread" ? "会话" : referenceLabels[referenceKind(reference.href) || ""] || "资源"}</strong></div><div className="info-row"><span>地址</span><span className="info-value mono">{reference.href}</span></div></div></Modal>}
     {details && <DeviceDialog key={details.id} device={details} close={() => setDetailId(null)} changed={async () => { await refresh(); }} reportRemovalError={error => { setDetailId(null); setSidebarOverlay(false); setError(error); }} />}
     </div>
   </div>;

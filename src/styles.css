@@ -375,9 +375,9 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .working-indicator { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--secondary); margin: 19px 0; }
 .pulse-dot { background: var(--blue); width: 5px; height: 5px; border-radius: 50%; animation: pulse 1.6s infinite; }
 .load-older { display: block; margin: 7px auto 20px; padding: 6px 12px; color: var(--blue); border: 1px solid var(--line); background: var(--surface); border-radius: 6px; font-size: 12px; }
-.composer-container { display: flex; flex-direction: column; min-height: 184px; max-height: 52%; padding: var(--space-3) var(--content-gutter) var(--space-4); flex: 0 1 auto; }
-.composer { display: flex; flex-direction: column; width: 100%; min-height: 0; max-width: var(--content-width); margin: 0 auto; border: 1px solid var(--mix-secondary-25-transparent, color-mix(in srgb,var(--secondary) 25%,transparent)); border-radius: 12px; background: var(--surface); padding: 12px; box-shadow: 0 4px 14px #00000003; }
-.message-queue { display: flex; flex-direction: column; min-height: 54px; max-height: 172px; flex: 0 1 auto; width: 100%; max-width: var(--content-width); margin: 0 auto 4px; border-top: 1px solid var(--line); overflow: hidden; }
+.composer-container { display: flex; flex-direction: column; min-height: 184px; max-height: 52%; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--content-gutter) var(--space-4); flex: 0 1 auto; }
+.composer { display: flex; flex-direction: column; width: 100%; flex-shrink: 0; max-width: var(--content-width); margin: 0 auto; border: 1px solid var(--mix-secondary-25-transparent, color-mix(in srgb,var(--secondary) 25%,transparent)); border-radius: 12px; background: var(--surface); padding: 12px; box-shadow: 0 4px 14px #00000003; }
+.message-queue { display: flex; flex-direction: column; min-height: 54px; max-height: 172px; flex: none; width: 100%; max-width: var(--content-width); margin: 0 auto 4px; border-top: 1px solid var(--line); overflow: hidden; }
 .message-queue-heading { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; color: var(--secondary); font-size: var(--font-caption); }
 .message-queue-heading strong { color: var(--text); white-space: nowrap; }
 .message-queue-heading strong span { margin-left: 3px; color: var(--secondary); font-weight: 400; }
@@ -397,15 +397,15 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .composer:focus-within { border-color: var(--mix-blue-40-transparent, color-mix(in srgb,var(--blue) 40%,transparent)); box-shadow: 0 0 0 2px var(--mix-blue-5-transparent, color-mix(in srgb,var(--blue) 5%,transparent)); }
 .composer textarea { border: 0; background: none; padding: 0 2px; width: 100%; min-height: 52px; max-height: 180px; line-height: 1.85; font-size: 15px; resize: none; outline: none; }
 .composer-bottom { flex-shrink: 0; display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; margin-top: 12px; gap: 12px; }
-.mention-composer { position: relative; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
-.mention-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-height: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow: hidden; }
+.mention-composer { position: relative; min-width: 0; max-height: 32dvh; overflow-y: auto; overscroll-behavior: contain; }
+.mention-menu { position: fixed; z-index: 40; display: flex; flex-direction: column; min-height: 0; background: var(--surface); color: var(--text); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); overflow-y: auto; overscroll-behavior: contain; }
 .mention-menu-heading { display: flex; align-items: center; gap: 7px; padding: 8px 12px; font-size: 13px; flex-shrink: 0; }
 .mention-menu-heading>.icon-button { margin-left: auto; }
 .mention-tabs { display: flex; gap: 4px; padding: 5px 10px 9px; border-bottom: 1px solid var(--line); flex-shrink: 0; }
 .mention-tabs button { min-height: 32px; padding: 6px 12px; font-size: 12px; border-radius: 6px; color: var(--secondary); }
 .mention-tabs button:hover { background: var(--hover); }
 .mention-tabs button.selected { background: var(--blue-soft); color: var(--blue); }
-.mention-options { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px; flex: 1 1 auto; }
+.mention-options { min-height: 72px; overflow-y: auto; overscroll-behavior: contain; padding: 4px; flex: 1 1 auto; }
 .mention-option { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 52px; padding: 8px; border-radius: 7px; text-align: left; }
 .mention-option.active { background: var(--blue-soft); }
 .mention-option-icon { width: 27px; height: 27px; display: grid; place-items: center; color: var(--secondary); flex-shrink: 0; }

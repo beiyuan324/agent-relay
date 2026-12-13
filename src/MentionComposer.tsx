@@ -59,9 +59,11 @@ export function MentionComposer({ compact, device, threadId, cwd, deviceName, en
     const update = () => {
       const rect = element.getBoundingClientRect();
       const topInset = document.querySelector(".window-titlebar")?.getBoundingClientRect().bottom || 0;
+      const above = rect.top - topInset - 24;
+      const overlay = above < 200;
       setMenuStyle({
-        left: rect.left, width: rect.width, bottom: window.innerHeight - rect.top + 12,
-        maxHeight: Math.max(0, Math.min(420, rect.top - topInset - 24)),
+        left: rect.left, width: rect.width, bottom: overlay ? 12 : window.innerHeight - rect.top + 12,
+        maxHeight: Math.min(420, overlay ? window.innerHeight - topInset - 24 : above),
       });
     };
     update();
