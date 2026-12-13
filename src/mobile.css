@@ -118,6 +118,7 @@
   .mobile-setting-action>button { min-height: 44px; margin-left: auto; }
   .mobile-setting-action small { font-size: 13px; }
   .mention-menu { max-width: calc(100vw - 20px); border-radius: 14px; }
+  .mention-option-copy small { white-space: normal; overflow-wrap: anywhere; }
   .mention-option { min-height: 56px; padding: 10px; }
   .mention-tabs>button { min-height: 44px; }
   .mention-chip { min-height: 40px; }
