@@ -176,13 +176,13 @@ export default function App() {
   useEffect(() => {
     if (!snapshot) return;
     if (details?.state === "pending" && !details.approved) promptedPairs.current.add(details.id);
-    if (details || (dialog !== null && !pairDialog)) return;
+    if (details || (modalOpen && !pairDialog)) return;
     const pending = snapshot.devices.find(device => device.state === "pending" && device.peer && !device.approved && !promptedPairs.current.has(device.id));
     if (!pending) return;
     promptedPairs.current.add(pending.id);
     setDialog(null);
     setDetailId(pending.id);
-  }, [snapshot, details, dialog]);
+  }, [snapshot, details, modalOpen, pairDialog]);
 
   const theme = snapshot?.settings.theme || "system";
   useLayoutEffect(() => applyTheme(theme, android ? (dark) => {
@@ -759,7 +759,7 @@ export default function App() {
         </div>
       </div>
       {mobile && available && !blockedState && <div className="mobile-thread-action">{newThreadButton}</div>}
-      {available && <div className="search-box"><Search size={15} /><input ref={searchInput} value={workbench.search} placeholder="搜索会话" aria-label="搜索会话" title={`搜索会话 (${modifier}+K)`} onChange={event => workbench.setSearch(event.target.value)} />
+      {available && <div className="search-box"><Search size={15} /><input ref={searchInput} onFocus={() => setMobilePage("list")} value={workbench.search} placeholder="搜索会话" aria-label="搜索会话" title={`搜索会话 (${modifier}+K)`} onChange={event => workbench.setSearch(event.target.value)} />
         <button type="button" className="secondary small body-search-trigger" disabled={workbench.environment?.capabilities?.threadSearch !== true} title="搜索对话正文（执行电脑需支持正文搜索）" onClick={() => setDialog("search-body")}>搜正文</button>
       </div>}
       <button className="inbox-nav" onClick={() => setDialog("inbox")}><Inbox size={15} aria-hidden="true" />任务收件箱<ChevronRight size={13} aria-hidden="true" /></button>
@@ -793,7 +793,7 @@ export default function App() {
       </section>}
     </aside>
 
-    <main className="workspace" ref={workspace} inert={modalOpen || sidebarOverlay}>
+    <main className="workspace" onFocus={() => setMobilePage("conversation")} ref={workspace} inert={modalOpen || sidebarOverlay}>
       <header className="workspace-toolbar" data-tauri-drag-region inert={inspectorDrawer}>
         <div className="toolbar-leading">{mobile && <button className="icon-button mobile-back" aria-label="返回会话列表" onClick={() => { clearTaskNavigation(); setMobilePage("list"); }}><ArrowLeft size={22} /></button>}{workbench.thread && <div className="toolbar-title"><strong title={threadTitle(workbench.thread)}>{threadTitle(workbench.thread)}</strong>{workbench.thread.cwd && <button className="toolbar-path" title={`复制项目路径：${workbench.thread.cwd}`} onClick={() => { void copyText(workbench.thread!.cwd).catch(error => setError(message(error))); }}>{workbench.thread.cwd}</button>}</div>}</div>
         <div className="toolbar-trailing">

@@ -51,7 +51,9 @@ export function useFocusScope(
       'a[href], button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), summary, [tabindex]:not([tabindex="-1"])',
     ) || []).filter(element => element.offsetParent !== null && !element.closest("[inert]"));
     const focusFirst = () => (window.matchMedia("(pointer: coarse)").matches ? ref.current : initialFocus?.current || focusable()[0] || ref.current)?.focus();
-    const frame = window.requestAnimationFrame(focusFirst);
+    const frame = window.requestAnimationFrame(() => {
+      if (!ref.current?.contains(document.activeElement)) focusFirst();
+    });
     const handleKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
       if (event.key === "Escape") {

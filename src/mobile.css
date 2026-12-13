@@ -40,7 +40,10 @@
   .icon-button { min-width: 44px; min-height: 44px; }
   .search-box { padding: 0 var(--space-3); min-height: 44px; border-radius: 12px; }
   .search-box input { min-height: 44px; font-size: 16px; }
-  .thread-list { padding-bottom: var(--space-2); }
+  .thread-sidebar,.device-sidebar.is-overlay { overflow-y: auto; }
+  .thread-list { min-height: 104px; padding-bottom: var(--space-2); }
+  .archive-section { flex-shrink: 0; }
+  .archive-section:has(.archive-toggle[aria-expanded="true"]) { min-height: 120px; }
   .thread-list .load-older,.archived-thread-list .load-older,.archive-list-error .text-button { min-height: 44px; }
   .project-toggle,.project-title { height: 44px; }
   .thread-row { --archive-width: 44px; }
@@ -120,6 +123,10 @@
   .mention-shortcut { min-width: 44px; min-height: 44px; }
   .primary,.secondary { min-height: 44px; }
   .update-banner { font-size: 13px; padding: 8px 12px; }
+}
+@media (max-height:420px) {
+  .modal { overflow-y: auto; }
+  .modal-body { flex-shrink: 0; overflow: visible; }
 }
 @media (max-width:449px) {
   .composer.is-running .composer-option-trigger { grid-column: 2/-1; }
