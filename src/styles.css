@@ -381,7 +381,7 @@ a.message-reference:hover { background: var(--mix-blue-20-surface, color-mix(in 
 .composer-container { display: flex; flex-direction: column; min-height: 184px; max-height: 52%; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-3) var(--content-gutter) var(--space-4); flex: 0 1 auto; }
 .composer { display: flex; flex-direction: column; width: 100%; flex-shrink: 0; max-width: var(--content-width); margin: 0 auto; border: 1px solid var(--mix-secondary-25-transparent, color-mix(in srgb,var(--secondary) 25%,transparent)); border-radius: 12px; background: var(--surface); padding: 12px; box-shadow: 0 4px 14px #00000003; }
 .message-queue { display: flex; flex-direction: column; min-height: 54px; max-height: 172px; flex: none; width: 100%; max-width: var(--content-width); margin: 0 auto 4px; border-top: 1px solid var(--line); overflow: hidden; }
-.message-queue-heading { display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; color: var(--secondary); font-size: var(--font-caption); }
+.message-queue-heading { max-height: 56px; overflow-y: auto; display: flex; flex-shrink: 0; align-items: center; flex-wrap: wrap; gap: 6px; padding: 8px 10px; color: var(--secondary); font-size: var(--font-caption); }
 .message-queue-heading strong { color: var(--text); white-space: nowrap; }
 .message-queue-heading strong span { margin-left: 3px; color: var(--secondary); font-weight: 400; }
 .message-queue-hint { flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }

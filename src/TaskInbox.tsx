@@ -35,7 +35,7 @@ export function TaskInbox({ devices, reachable, approvals, queues, catalogs, fin
       const errors = [...new Set(failed.map(item => item.error).filter(Boolean))];
       return [{
         key: "queue:" + queue.threadId,
-        title: [failed.length ? `${failed.length} 条消息发送失败` : "", queue.paused ? "队列已暂停" : ""].filter(Boolean).join(" · "),
+        title: [failed.length ? `${failed.length} 条消息发送未确认` : "", queue.paused ? "队列已暂停" : ""].filter(Boolean).join(" · "),
         reason: [...new Set([queue.paused, ...errors].filter(Boolean))].join(" · "),
         target: { device, threadId: queue.threadId, queue: true },
         thread: queue.thread,
