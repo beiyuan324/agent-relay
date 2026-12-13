@@ -81,14 +81,17 @@ export function ThreadSearch({ device, deviceName, initialTerm, close, select }:
   const [submitted, setSubmitted] = useState(() => ({ term: text.trim(), revision: 0 }));
   const query = submitted.term;
   const [thread, setThread] = useState<Json | null>(null);
+  const submitSearch = () => {
+    setThread(null);
+    setSubmitted(previous => ({ term: text.trim(), revision: previous.revision + 1 }));
+  };
   return <Modal title="搜索对话正文" subtitle={deviceName} close={close} initialFocus={input} wide>
     <form className="body-search-form" onSubmit={event => {
       event.preventDefault();
-      setThread(null);
-      setSubmitted(previous => ({ term: text.trim(), revision: previous.revision + 1 }));
+      submitSearch();
     }}>
       <div className="body-search-input"><input ref={input} type="search" aria-label="搜索对话正文" placeholder="输入消息中的文字" value={text} maxLength={512} onChange={event => setText(event.target.value)} /><button type="submit" className="primary" disabled={!text.trim()}>搜索</button></div>
-      <label><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); setThread(null); }} />在已归档会话中搜索</label>
+      <label><input type="checkbox" checked={archived} onChange={event => { setArchived(event.target.checked); submitSearch(); }} />在已归档会话中搜索</label>
     </form>
     {query && <div hidden={!!thread}><SearchResults key={JSON.stringify([archived, submitted.revision])}
       load={cursor => searchThreads(device, query, archived, cursor)}

@@ -126,6 +126,12 @@
   .update-banner { font-size: 13px; padding: 8px 12px; }
 }
 @media (max-height:420px) {
+  .composer-container { min-height: 0; max-height: 50%; }
+  .transcript { min-height: 0; padding-block: 4px; }
+  .transcript-wrapper { min-height: 48px; }
+  .conversation-column { overflow-y: auto; }
+  .thread-sidebar,.device-sidebar { overflow-y: auto; }
+  .thread-list { min-height: 104px; }
   .modal { overflow-y: auto; }
   .modal-body { flex-shrink: 0; overflow: visible; }
 }
