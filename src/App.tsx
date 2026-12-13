@@ -320,6 +320,12 @@ export default function App() {
   const missingCodex = workbench.environment?.installed === false;
   const canCreate = available && !missingCodex && !signedOut && creatingProjectKey === null;
   const cwd = workbench.thread?.cwd || "";
+  const [copiedPath, setCopiedPath] = useState("");
+  useEffect(() => {
+    if (!copiedPath) return;
+    const timer = window.setTimeout(() => setCopiedPath(""), 1800);
+    return () => window.clearTimeout(timer);
+  }, [copiedPath]);
   const draftContext = useMemo(() => ({ key, draft: draftState, cwd }), [key, draftState, cwd]);
   const activeDraft = useRef(draftContext); activeDraft.current = draftContext;
   const canCompose = editingQueue !== key && available && workbench.ready && !workbench.commandBusy && !workbench.opening && !workbench.thread?.relayArchived && !workbench.isArchiveBusy(workbench.selected || "") && !missingCodex && !signedOut;
@@ -805,7 +811,7 @@ export default function App() {
 
     <main className="workspace" onFocus={() => setMobilePage("conversation")} ref={workspace} inert={modalOpen || sidebarOverlay}>
       <header className="workspace-toolbar" data-tauri-drag-region inert={inspectorDrawer}>
-        <div className="toolbar-leading">{mobile && <button className="icon-button mobile-back" aria-label="返回会话列表" onClick={() => { clearTaskNavigation(); setMobilePage("list"); }}><ArrowLeft size={22} /></button>}{workbench.thread && <div className="toolbar-title"><strong title={threadTitle(workbench.thread)}>{threadTitle(workbench.thread)}</strong>{workbench.thread.cwd && <button className="toolbar-path" title={`复制项目路径：${workbench.thread.cwd}`} onClick={() => { void copyText(workbench.thread!.cwd).catch(error => setError(message(error))); }}>{workbench.thread.cwd}</button>}</div>}</div>
+        <div className="toolbar-leading">{mobile && <button className="icon-button mobile-back" aria-label="返回会话列表" onClick={() => { clearTaskNavigation(); setMobilePage("list"); }}><ArrowLeft size={22} /></button>}{workbench.thread && <div className="toolbar-title"><strong title={threadTitle(workbench.thread)}>{threadTitle(workbench.thread)}</strong>{workbench.thread.cwd && <button className="toolbar-path" title={`复制项目路径：${workbench.thread.cwd}`} onClick={() => { setCopiedPath(""); void copyText(cwd).then(() => setCopiedPath(cwd)).catch(error => setError(message(error))); }}>{copiedPath === cwd ? "已复制项目路径" : cwd}</button>}</div>}</div>
         <div className="toolbar-trailing">
           {local ? <div className="execution-device" title={`当前执行电脑：${deviceName}（本机）`}><span className={`status-dot ${available ? "connected" : ""}`} /><Laptop size={13} /><span>{deviceName}</span></div> : <button className={`execution-device ${!available ? "is-offline" : ""}`} aria-label={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} title={`当前执行电脑：${deviceName} · ${connectionLabel}，查看设备详情`} onClick={() => setDetailId(deviceId)}><span className={`status-dot ${available ? "connected" : ""}`} /><Monitor size={13} /><span>{deviceName}</span>{!available && <span className="execution-connection">{device?.state === "connected" ? "共享已暂停" : "已断开"}</span>}<ChevronDown size={12} /></button>}
           {workbench.thread && <button className="icon-button" aria-label="会话状态" title="会话状态" disabled={!available || !!workbench.commandBusy} onClick={() => { void executeSlash(commands.find(command => command.id === "status")!, true); }}><ShieldCheck size={18} /></button>}

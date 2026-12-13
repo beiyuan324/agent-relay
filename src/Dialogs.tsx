@@ -82,6 +82,7 @@ export function DeviceDialog({ device, close, changed, reportRemovalError }: { d
 
 export function SettingsDialog({ snapshot, updates, close, changed }: { snapshot: Snapshot | null; updates: Updates; close: () => void; changed: () => Promise<void> }) {
   const nameInput = useRef<HTMLInputElement>(null);
+  const errorNotice = useRef<HTMLParagraphElement>(null);
   const [name, setName] = useState(snapshot?.settings.identity.name || "");
   const [path, setPath] = useState(snapshot?.settings.codexPath || "");
   const [relay, setRelay] = useState(snapshot?.settings.relayUrl || "");
@@ -121,13 +122,14 @@ export function SettingsDialog({ snapshot, updates, close, changed }: { snapshot
     catch (error) { setError(message(error)); }
     finally { setBusy(false); }
   };
+  useEffect(() => { if (error) errorNotice.current?.scrollIntoView({ block: "nearest" }); }, [error]);
   return <Modal title="设置" close={close} wide initialFocus={nameInput} footer={<div className="dialog-footer"><button className="primary" disabled={busy || detecting || !name.trim()} onClick={() => void save()}>{busy ? "正在保存…" : "完成"}</button></div>}>
     <div className="form-section-label">{android ? "此设备" : "这台电脑"}</div><div className="settings-group"><label className="setting-field">设备名称<input ref={nameInput} value={name} maxLength={80} onChange={event => setName(event.target.value)} /></label><label className="setting-field">外观<select value={theme} onChange={event => setTheme(event.target.value as typeof theme)}><option value="system">跟随系统</option><option value="light">浅色</option><option value="dark">深色</option></select></label></div>
     {!android && <><div className="form-section-label">Codex</div><div className="settings-group"><label className="setting-field vertical">可执行文件<div className="input-with-button"><input value={path} title={path || installation?.path} disabled={detecting || busy} placeholder="自动检测" onChange={event => { setPath(event.target.value); setInstallation(null); setDetectionError(""); }} /><button className="secondary small" disabled={detecting || busy || !native} onClick={() => { void pickFile({ multiple: false, directory: false, title: "选择 Codex 可执行文件" }).then(value => { if (typeof value === "string") { setPath(value); setInstallation(null); setDetectionError(""); } }).catch(error => setError(message(error))); }}>选择…</button></div></label><div className="codex-detection"><div className="codex-detection-result" aria-live="polite">{detecting ? <span className="muted"><Loader2 className="spin" size={13} />正在查找 Codex…</span> : installation && !path ? <><span className="codex-found"><CheckCircle2 size={13} />已找到 · {installation.source}</span><code title={installation.path}>{installation.path}</code></> : <span className="muted">{path ? "自定义路径" : native ? "自动检测" : "桌面预览"}</span>}</div><button className="secondary small" disabled={detecting || busy || !native} onClick={() => void detect()}>自动检测</button></div>{detectionError && <p className="group-note error-text" role="status">{detectionError}</p>}<p className="group-note">更改路径前请先停止运行中的回合。</p></div></>}
     {android && <MobileSettings />}
     <UpdateSettings updates={updates} />
     <div className="form-section-label">连接</div><div className="settings-group"><label className="setting-field vertical">默认 Workers 中继地址<input value={relay} title={relay} placeholder="https://your-relay.workers.dev" onChange={event => setRelay(event.target.value)} /></label><div className="info-row"><span>局域网端口</span><span className="info-value mono">{snapshot?.settings.listenPort || 47321}</span></div></div>
-    {error && <p className="error-text" role="alert">{error}</p>}
+    {error && <p ref={errorNotice} className="error-text" role="alert">{error}</p>}
   </Modal>;
 }
 export function NewThreadDialog({ projects, initialCwd, initialProjectId, deviceName, close, create }: {

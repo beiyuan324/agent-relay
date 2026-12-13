@@ -81,6 +81,7 @@ export function ThreadSearch({ device, deviceName, initialTerm, close, select }:
   const [submitted, setSubmitted] = useState(() => ({ term: text.trim(), revision: 0 }));
   const query = submitted.term;
   const [thread, setThread] = useState<Json | null>(null);
+  const selectedResult = useRef<HTMLButtonElement>(null);
   const submitSearch = () => {
     setThread(null);
     setSubmitted(previous => ({ term: text.trim(), revision: previous.revision + 1 }));
@@ -96,10 +97,10 @@ export function ThreadSearch({ device, deviceName, initialTerm, close, select }:
     {query && <div hidden={!!thread}><SearchResults key={JSON.stringify([archived, submitted.revision])}
       load={cursor => searchThreads(device, query, archived, cursor)}
       empty="没有找到匹配的会话。"
-      render={row => <button type="button" className="body-search-result" key={row.thread.id} onClick={() => setThread(row.thread)}><strong>{threadTitle(row.thread)}</strong><span>{row.snippet}</span></button>}
+      render={row => <button type="button" className="body-search-result" key={row.thread.id} onClick={event => { selectedResult.current = event.currentTarget; setThread(row.thread); }}><strong>{threadTitle(row.thread)}</strong><span>{row.snippet}</span></button>}
     /></div>}
     {thread && <section aria-label="会话内匹配消息">
-      <div className="body-search-heading"><button type="button" className="secondary small" onClick={() => setThread(null)}>返回搜索结果</button><strong>{threadTitle(thread)}</strong><button type="button" className="secondary small" onClick={() => select(thread, archived)}>打开会话</button></div>
+      <div className="body-search-heading"><button type="button" className="secondary small" autoFocus onClick={() => { setThread(null); requestAnimationFrame(() => selectedResult.current?.focus()); }}>返回搜索结果</button><strong>{threadTitle(thread)}</strong><button type="button" className="secondary small" onClick={() => select(thread, archived)}>打开会话</button></div>
       {thread.historyMode === "legacy" ? <p>此会话使用旧式历史，无法定位到具体消息。</p>
         : <SearchResults key={thread.id}
           load={cursor => searchOccurrences(device, thread.id, query, cursor)}
