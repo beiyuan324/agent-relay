@@ -755,7 +755,7 @@ export default function App() {
     <aside className={`device-sidebar ${sidebarOverlay ? "is-overlay" : ""}`} id="device-sidebar" ref={devicePanel} tabIndex={sidebarOverlay ? -1 : undefined} role={sidebarOverlay ? "dialog" : undefined} aria-modal={sidebarOverlay || undefined} aria-label="设备与设置">
       <div className="device-sidebar-header">
         <h2 className="device-sidebar-title">设备</h2>
-        <div className="sidebar-actions"><button className="icon-button" title="添加设备" aria-label="添加设备" onClick={() => openPair()}><Plus size={17} /></button>
+        <div className="sidebar-actions"><button className="icon-button" title="添加设备" aria-label="添加设备" disabled={native && !snapshot} onClick={() => openPair()}><Plus size={17} /></button>
         <button className="icon-button sidebar-toggle" title={sidebarExpanded ? "收起设备栏" : "展开设备栏"} aria-label={sidebarExpanded ? "收起设备栏" : "展开设备栏"} aria-expanded={sidebarExpanded} aria-controls="device-sidebar" onClick={toggleSidebar}>{sidebarExpanded ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}</button></div>
       </div>
       {!android && snapshot?.capabilities.localExecution !== false && <button className={`device-item ${local ? "selected" : ""}`} title={`${snapshot?.settings.identity.name || "这台电脑"} · ${native ? "本机 Codex" : "桌面预览"}`} aria-label={`${snapshot?.settings.identity.name || "这台电脑"}（本机）`} aria-pressed={local} onClick={() => { clearTaskNavigation(); setDeviceId("local"); setSidebarOverlay(false); setError(""); }}><span className="device-icon"><Laptop size={19} /><span className={`status-dot device-status ${native && snapshot ? "connected" : ""}`} aria-hidden="true" /></span><span className="device-copy"><strong>{snapshot?.settings.identity.name || "这台电脑"}</strong></span></button>}
