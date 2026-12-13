@@ -23,7 +23,7 @@ export function ContextUsage({ usage }: { usage?: Json | null }) {
     <span className="context-usage-tooltip" id={tooltipId} role="tooltip">
       <strong>上下文窗口</strong>
       <span>已使用 {rounded}% · 剩余 {100 - rounded}%</span>
-      <span>{tokens(used)} / {tokens(capacity)} tokens</span>
+      <span>{tokens(lastTokens)} / {tokens(capacity)} tokens</span>
     </span>
   </span>;
 }
